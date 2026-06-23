@@ -1,4 +1,4 @@
-<img src="https://raw.githubusercontent.com/tprouvot/Salesforce-Inspector-reloaded/main/addon/icon128.png" align="right">
+<img src="https://raw.githubusercontent.com/jcranokc/Salesforce-Inspector-Ultra/main/addon/icon128.png" align="right">
 
 # Salesforce Inspector Ultra
 
@@ -138,8 +138,8 @@ This fork is distributed as a **Safari Web Extension** built with Xcode. It is *
 1. **Clone the repository:**
 
    ```bash
-   git clone https://github.com/tprouvot/Salesforce-Inspector-reloaded.git
-   cd Salesforce-Inspector-reloaded
+   git clone https://github.com/jcranokc/Salesforce-Inspector-Ultra.git
+   cd Salesforce-Inspector-Ultra
    ```
 
 2. **Convert the web extension into an Xcode project:**
@@ -181,8 +181,8 @@ This fork is distributed as a **Safari Web Extension** built with Xcode. It is *
 1. **Clone and convert** (same as macOS, but omit `--macos-only`):
 
    ```bash
-   git clone https://github.com/tprouvot/Salesforce-Inspector-reloaded.git
-   cd Salesforce-Inspector-reloaded
+   git clone https://github.com/jcranokc/Salesforce-Inspector-Ultra.git
+   cd Salesforce-Inspector-Ultra
 
    xcrun safari-web-extension-converter ./addon \
      --project-location ./SafariExtension \
