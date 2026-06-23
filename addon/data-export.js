@@ -4,6 +4,8 @@ import {getLinkTarget, nullToEmptyString, isOptionEnabled, PromptTemplate, Const
 /* global initButton */
 import {Enumerable, DescribeInfo, initScrollTable, s} from "./data-load.js";
 import {PageHeader} from "./components/PageHeader.js";
+import {Editor} from "./editor.js";
+import {AI_PROVIDERS, generateAISOQL, writeAISOQLForObject} from "./ai-soql.js";
 
 function createQueryHistory(storageKey, max) {
   const isSaved = storageKey === "insextSavedQueryHistory";
@@ -24,6 +26,15 @@ class Model {
     this.customFaviconColor = localStorage.getItem(this.sfHost + "_customFavicon") || "";
     this.orgName = this.sfHost.split(".")[0]?.toUpperCase() || "";
     this.queryInput = null;
+    this.editor = null;
+    this.editorMirror = null;
+    this.autocompleteResultBox = null;
+    this.displaySuggestion = false;
+    this.activeSuggestion = -1;
+    this.historyStack = [];
+    this.historyOffset = -1;
+    this.suggestionTop = 0;
+    this.suggestionLeft = 0;
     this.filterColumn = ""; // Default filter column
     this.initialQuery = "";
     this.spinnerCount = 0;
@@ -43,7 +54,6 @@ class Model {
     this.prefHideRelations = localStorage.getItem("hideObjectNameColumnsDataExport") == "true"; // default to false
     this.prefPreventLineWrap = localStorage.getItem("preventLineWrapDataExport") !== "false"; // default to true (matches v1.27 behavior)
     this.autocompleteResults = {sobjectName: "", title: "\u00A0", results: []};
-    this.autocompleteClick = null;
     this.isWorking = false;
     this.exportStatus = "Ready";
     this.exportError = null;
@@ -149,6 +159,190 @@ class Model {
     this.queryInput = queryInput;
     queryInput.value = this.initialQuery;
     this.initialQuery = null;
+  }
+  setEditor(editor) {
+    this.editor = editor;
+    this.queryInput = editor; // alias so existing code paths keep working
+    editor.value = this.initialQuery != null ? this.initialQuery : editor.value;
+    this.historyStack = [{
+      value: editor.value,
+      selectionStart: 0,
+      selectionEnd: 0,
+      timestamp: Date.now()
+    }];
+    this.historyOffset = 0;
+    this.initialQuery = null;
+  }
+  editorAutocompleteHandler(e = {}) {
+    return this.queryAutocompleteHandler(e);
+  }
+  applyEdit(value, selectionStart, selectionEnd, mode = "preserve") {
+    if (this.editor) {
+      this.editor.setRangeText(value, selectionStart, selectionEnd, mode);
+      this.writeEditHistory(this.editor.value, this.editor.selectionStart, this.editor.selectionEnd, true);
+    }
+  }
+  writeEditHistory(value, selectionStart, selectionEnd, force) {
+    const HISTORY_LIMIT = 100;
+    const HISTORY_TIME_GAP = 3000;
+    if (this.historyOffset != -1 && this.historyOffset < this.historyStack.length - 1) {
+      this.historyStack = this.historyStack.slice(0, this.historyOffset + 1);
+    }
+    if (this.historyStack.length > 0 && this.historyOffset > -1 && this.historyStack.length > HISTORY_LIMIT) {
+      let cnt = this.historyStack.length - HISTORY_LIMIT;
+      this.historyStack = this.historyStack.slice(cnt);
+      this.historyOffset = Math.max(this.historyOffset - cnt, 0);
+    }
+    if (!force && this.historyOffset >= 0) {
+      let last = this.historyStack[this.historyOffset];
+      let lastWord = last.value.substring(0, last.selectionStart).match(/[a-z0-9]+$/i);
+      let newLastWord = value.substring(0, selectionStart).match(/[a-z0-9]+$/i);
+      if (last && Date.now() - last.timestamp < HISTORY_TIME_GAP && lastWord && newLastWord && newLastWord[0].startsWith(lastWord[0])) {
+        this.historyStack[this.historyOffset] = {value, selectionStart, selectionEnd, timestamp: last.timestamp};
+        return;
+      }
+    }
+    this.historyOffset++;
+    this.historyStack.push({value, selectionStart, selectionEnd, timestamp: Date.now()});
+  }
+  handleEditorChange(value, selectionStart, selectionEnd) {
+    this.writeEditHistory(value, selectionStart, selectionEnd, false);
+    if (typeof this.updateCurrentTabQuery === "function") {
+      this.updateCurrentTabQuery(value);
+    }
+    this.queryAutocompleteHandler();
+    this.didUpdate();
+  }
+  undoEdit() {
+    if (this.editor && this.historyOffset > 0) {
+      this.historyOffset--;
+      let previous = this.historyStack[this.historyOffset];
+      this.editor.value = previous.value;
+      this.editor.selectionStart = previous.selectionStart;
+      this.editor.selectionEnd = previous.selectionEnd;
+    }
+  }
+  redoEdit() {
+    if (this.editor && this.historyOffset < this.historyStack.length - 1) {
+      this.historyOffset++;
+      let next = this.historyStack[this.historyOffset];
+      this.editor.value = next.value;
+      this.editor.selectionStart = next.selectionStart;
+      this.editor.selectionEnd = next.selectionEnd;
+    }
+  }
+  showSuggestion() {
+    this.displaySuggestion = true;
+    this.editorAutocompleteHandler({newDescribe: true});
+    this.didUpdate();
+  }
+  hideSuggestion() {
+    this.displaySuggestion = false;
+    this.didUpdate();
+  }
+  nextSuggestion() {
+    if (!this.autocompleteResults || this.autocompleteResults.results.length == 0) {
+      return false;
+    }
+    if (this.activeSuggestion < this.autocompleteResults.results.length - 1) {
+      this.activeSuggestion++;
+    } else {
+      this.activeSuggestion = 0;
+    }
+    if (this.autocompleteResultBox) {
+      let scrolltop = (this.activeSuggestion * 22) - 100;
+      this.autocompleteResultBox.scrollTop = scrolltop > 0 ? scrolltop : 0;
+    }
+    this.didUpdate();
+    return true;
+  }
+  previousSuggestion() {
+    if (!this.autocompleteResults || this.autocompleteResults.results.length == 0) {
+      return false;
+    }
+    if (this.activeSuggestion > 0) {
+      this.activeSuggestion--;
+    } else {
+      this.activeSuggestion = this.autocompleteResults.results.length - 1;
+    }
+    if (this.autocompleteResultBox) {
+      let scrolltop = (this.activeSuggestion * 22) - 100;
+      this.autocompleteResultBox.scrollTop = scrolltop > 0 ? scrolltop : 0;
+    }
+    this.didUpdate();
+    return true;
+  }
+  selectSuggestion() {
+    if (!this.autocompleteResults || !this.autocompleteResults.results || this.autocompleteResults.results.length == 0) {
+      this.editorAutocompleteHandler({ctrlSpace: true});
+      return;
+    }
+    if (!this.editor) return;
+    let selStart = this.editor.selectionStart;
+    let selEnd = this.editor.selectionEnd;
+    let searchTerm;
+    if (selStart != selEnd) {
+      searchTerm = this.editor.value.substring(selStart, selEnd);
+    } else if (this.autocompleteResults.isFieldValue) {
+      searchTerm = this.editor.value.substring(0, selEnd).match(/[^,=<>(\s']*$/i)[0];
+      selStart -= searchTerm.length;
+      if (this.editor.value.substring(0, selStart).endsWith("'")) {
+        searchTerm = "'" + searchTerm;
+        selStart--;
+      }
+      if (selEnd < this.editor.value.length && this.editor.value.charAt(selEnd) == "'") {
+        searchTerm = searchTerm + "'";
+        selEnd++;
+      }
+    } else {
+      searchTerm = this.editor.value.substring(0, selStart).match(/[a-zA-Z0-9_.]*$/)[0];
+    }
+    selStart = selEnd - searchTerm.length;
+    let ar = this.autocompleteResults.results;
+    if (this.autocompleteResults.isField && this.activeSuggestion == -1) {
+      ar = ar
+        .filter(r => r.autocompleteType == "fieldName")
+        .map((r, i, l) => (this.autocompleteResults.contextPath || "") + r.value + (i != l.length - 1 ? r.suffix : ""));
+      if (ar.length > 0) {
+        this.editor.focus();
+        this.applyEdit(ar.join(""), selStart, selEnd, "end");
+      }
+      return;
+    }
+    if (this.autocompleteResults.isFieldValue && this.activeSuggestion == -1) {
+      this.suggestFieldValues();
+      return;
+    }
+    let idx = this.activeSuggestion > -1 ? this.activeSuggestion : 0;
+    this.editor.focus();
+    this.applyEdit((this.autocompleteResults.contextPath ? this.autocompleteResults.contextPath : "") + ar[idx].value + ar[idx].suffix, selStart, selEnd, "end");
+    if (ar[idx].value.startsWith("FIELDS") && !this.editor.value.toLowerCase().includes("limit")) {
+      this.editor.value += " LIMIT 200";
+    }
+    this.activeSuggestion = -1;
+    this.editorAutocompleteHandler();
+  }
+  autocompleteClick(suggestion, suggestionIndex) {
+    if (suggestion && suggestion.reload) {
+      this.autocompleteReload();
+    } else if (suggestion && suggestion.link) {
+      window.open(suggestion.link, "_blank");
+    } else {
+      this.activeSuggestion = suggestionIndex;
+      this.selectSuggestion();
+    }
+  }
+  setSuggestionPosition(top, left) {
+    if (this.suggestionTop == top && this.suggestionLeft == left) {
+      return;
+    }
+    this.suggestionTop = top;
+    this.suggestionLeft = left;
+    this.didUpdate();
+  }
+  recalculateSize() {
+    // Editor.js invokes this on textarea resize; trigger a re-render so the App's componentDidUpdate fires its own recalculateSize (scroll table viewport).
+    this.didUpdate();
   }
   toggleHelp() {
     this.showHelp = !this.showHelp;
@@ -321,53 +515,177 @@ class Model {
    * Inserts all autocomplete field suggestions when Ctrl+Space is pressed.
    * Supports subqueries in where clauses, but not in select clauses.
    */
-  queryAutocompleteHandler(e = {}) {
+  isSearchMode() {
+    //if query start with "f" like "find" instead of "select"
+    return this.editor != null && this.editor.value != null ? this.editor.value.trim().toLowerCase().startsWith("f") : false;
+  }
+  searchAutocompleteHandler(e = {}) {
+    //TODO MOVE TO tokenizer / lexer implem and so on for SOQL
+    /*
+    * search object after IN
+    * keyword and format :
+    * FIND {SearchQuery}
+    * [ IN [ALL FIELDS|NAME FIELDS|EMAIL FIELDS|PHONE FIELDS|SIDEBAR FIELDS] ]
+    * [ RETURNING objectType([[field] [ toLabel(fields)] [convertCurrency(Amount)] [FORMAT()], ]
+    *     WHERE ...
+    *     ORDER BY fieldOrderByList
+    *     LIMIT number_of_rows_to_return
+    *     OFFSET number_of_rows_to_skip)],...
+    * [ WITH  DIVISION = 'myDiv' ]
+    * [ WITH DATA CATEGORY field [AT|ABOVE|BELOW|ABOVE_OR_BELOW] AND... ]
+    * [ WITH HIGHLIGHT]
+    * [ WITH SNIPPET[(target_length=n)] ]
+    * [ WITH NETWORK [IN ('XX',...)|= 'XX'] ]
+    * [ WITH PricebookId = 'XX']
+    * [ WITH METADATA ='LABELS' ]
+    * [ LIMIT n ]
+    *
+    */
     let vm = this; // eslint-disable-line consistent-this
-    let useToolingApi = vm.queryTooling;
-    let query = vm.queryInput.value;
-    let selStart = vm.queryInput.selectionStart;
-    let selEnd = vm.queryInput.selectionEnd;
+    let query = vm.editor.value;
+    let selStart = vm.editor.selectionStart;
+    let selEnd = vm.editor.selectionEnd;
     let ctrlSpace = e.ctrlSpace;
-
-    // Skip the calculation when no change is made. This improves performance and prevents async operations (Ctrl+Space) from being canceled when they should not be.
-    let newAutocompleteState = [useToolingApi, query, selStart, selEnd].join("$");
-    if (newAutocompleteState == vm.autocompleteState && !ctrlSpace && !e.newDescribe) {
-      return;
-    }
-    vm.autocompleteState = newAutocompleteState;
-
-    // Cancel any async operation since its results will no longer be relevant.
-    if (vm.autocompleteProgress.abort) {
-      vm.autocompleteProgress.abort();
-    }
-
-    vm.autocompleteClick = ({value, suffix, link}) => {
-      if (link){
-        window.open(link, "_blank");
-      } else {
-        vm.queryInput.focus();
-        //handle when selected field is the last one before "FROM" keyword, or if an existing comma is present after selection
-        let indexFrom = query.toLowerCase().indexOf("from");
-        if (suffix.trim() == "," && (query.substring(selEnd + 1, indexFrom).trim().length == 0 || query.substring(selEnd).trim().startsWith(",") || query.substring(selEnd).trim().toLowerCase().startsWith("from"))) {
-          suffix = "";
-        }
-        vm.queryInput.setRangeText(value + suffix, selStart, selEnd, "end");
-        //add query suffix if needed
-        if (value.startsWith("FIELDS") && !query.toLowerCase().includes("limit")) {
-          vm.queryInput.value += " LIMIT 200";
-        }
-        // Persist the updated query to the current tab
-        vm.updateCurrentTabQuery(vm.queryInput.value);
-        vm.queryAutocompleteHandler();
-      }
-    };
-
-    // Find the token we want to autocomplete. This is the selected text, or the last word before the cursor.
+    let beforeSel = query.substring(0, selStart);
     let searchTerm = selStart != selEnd
       ? query.substring(selStart, selEnd)
-      : query.substring(0, selStart).match(/[a-zA-Z0-9_]*$/)[0];
+      : beforeSel.match(/[a-zA-Z0-9_]*$/)[0];
     selStart = selEnd - searchTerm.length;
 
+    //kind of tokenizer/lexer by advancing step by step
+    //STEP 1 FIND
+    beforeSel = beforeSel.trim();
+    if (!beforeSel || !beforeSel.toUpperCase().startsWith("FIND")) {
+      vm.autocompleteResults = {
+        sobjectName: "",
+        title: "Suggestions:",
+        results: [{value: "FIND", title: "FIND", suffix: " ", rank: 1, autocompleteType: "keyword", dataType: ""}]
+      };
+      return;
+    }
+    beforeSel = beforeSel.substring(4);
+    beforeSel = beforeSel.trim();
+    //STEP 2 {[\(|\)|OR|AND|NOT|\s|XXXX]}
+    if (!beforeSel || !beforeSel.trim().startsWith("{")) {
+      vm.autocompleteResults = {
+        sobjectName: "",
+        title: "Suggestions:",
+        results: [{value: "{", title: "{", suffix: "", rank: 1, autocompleteType: "keyword", dataType: ""}]
+      };
+      return;
+    }
+    beforeSel = beforeSel.substring(1);
+    beforeSel = beforeSel.trim();
+    //skip escaped }
+    while (beforeSel.indexOf("\\}") > -1 && beforeSel.indexOf("}") > beforeSel.indexOf("\\}")) {
+      beforeSel = beforeSel.substring(beforeSel.indexOf("\\}") + 2);
+      beforeSel = beforeSel.trim();
+    }
+    if (!beforeSel || beforeSel.indexOf("}") == -1) {
+      vm.autocompleteResults = {
+        sobjectName: "",
+        title: "keyword or boolean suggestions:",
+        results: [{value: "AND", title: "AND", suffix: "", rank: 1, autocompleteType: "keyword", dataType: ""},
+          {value: "OR", title: "OR", suffix: "", rank: 1, autocompleteType: "keyword", dataType: ""},
+          {value: "NOT", title: "NOT", suffix: "", rank: 1, autocompleteType: "keyword", dataType: ""}]
+      };
+      return;
+    }
+    beforeSel = beforeSel.substring(beforeSel.indexOf("}") + 1);
+    beforeSel = beforeSel.trim();
+    let keywords = [{value: "IN", title: "IN", suffix: " ", rank: 1, autocompleteType: "keyword", dataType: ""},
+      {value: "RETURNING", title: "RETURNING", suffix: " ", rank: 1, autocompleteType: "keyword", dataType: ""},
+      {value: "WITH DIVISION", title: "WITH DIVISION", suffix: " ", rank: 1, autocompleteType: "keyword", dataType: ""},
+      {value: "WITH DATA CATEGORY", title: "WITH DATA CATEGORY", suffix: " ", rank: 1, autocompleteType: "keyword", dataType: ""},
+      {value: "WITH HIGHLIGHT", title: "WITH HIGHLIGHT", suffix: " ", rank: 1, autocompleteType: "keyword", dataType: ""},
+      {value: "WITH SNIPPET", title: "WITH SNIPPET", suffix: " ", rank: 1, autocompleteType: "keyword", dataType: ""},
+      {value: "WITH NETWORK", title: "WITH NETWORK", suffix: " ", rank: 1, autocompleteType: "keyword", dataType: ""},
+      {value: "WITH PricebookId", title: "WITH PricebookId", suffix: " = ", rank: 1, autocompleteType: "keyword", dataType: ""},
+      {value: "WITH METADATA", title: "WITH METADATA", suffix: " = ", rank: 1, autocompleteType: "keyword", dataType: ""},
+      {value: "LIMIT", title: "LIMIT", suffix: " ", rank: 1, autocompleteType: "keyword", dataType: ""}];
+
+    //STEP 3 check if IN [ALL FIELDS|NAME FIELDS|EMAIL FIELDS|PHONE FIELDS|SIDEBAR FIELDS
+    if (beforeSel.toUpperCase().startsWith("IN")) {
+      beforeSel = beforeSel.substring(2);
+      beforeSel = beforeSel.trim();
+      if (!beforeSel.toUpperCase().startsWith("ALL FIELDS")
+      && !beforeSel.toUpperCase().startsWith("NAME FIELDS")
+      && !beforeSel.toUpperCase().startsWith("EMAIL FIELDS")
+      && !beforeSel.toUpperCase().startsWith("PHONE FIELDS")
+      && !beforeSel.toUpperCase().startsWith("SIDEBAR FIELDS")) {
+        vm.autocompleteResults = {
+          sobjectName: "",
+          title: "IN suggestions:",
+          results: [{value: "ALL FIELDS", title: "ALL FIELDS", suffix: " ", rank: 1, autocompleteType: "keyword", dataType: ""},
+            {value: "NAME FIELDS", title: "NAME FIELDS", suffix: " ", rank: 1, autocompleteType: "keyword", dataType: ""},
+            {value: "EMAIL FIELDS", title: "EMAIL FIELDS", suffix: " ", rank: 1, autocompleteType: "keyword", dataType: ""},
+            {value: "PHONE FIELDS", title: "PHONE FIELDS", suffix: " ", rank: 1, autocompleteType: "keyword", dataType: ""},
+            {value: "SIDEBAR FIELDS", title: "SIDEBAR FIELDS", suffix: " ", rank: 1, autocompleteType: "keyword", dataType: ""}]
+        };
+        return;
+      }
+      beforeSel = beforeSel.substring(beforeSel.toUpperCase().indexOf("FIELDS") + 6);
+      beforeSel = beforeSel.trim();
+    }
+    //STEP 4  RETURNING objectType([[field] [ toLabel(fields)] [convertCurrency(Amount)] [FORMAT()], ] ORDER BY fieldOrderByList LIMIT number_of_rows_to_return OFFSET number_of_rows_to_skip)],...
+    if (beforeSel.toUpperCase().startsWith("RETURNING")) {
+      beforeSel = beforeSel.substring(9);
+      beforeSel = beforeSel.trim();
+      let matchObjName = beforeSel.match(/^([a-zA-Z0-9_-]+)/i);
+      while (matchObjName && matchObjName.length > 1 && matchObjName[1].toUpperCase() != "WITH" && matchObjName[1].toUpperCase() != "LIMIT") { //object name
+        let sobjectName = matchObjName[1];
+        beforeSel = beforeSel.substring(sobjectName.length);
+        beforeSel = beforeSel.trim();
+        if (beforeSel.startsWith("(")) { //field
+          if (beforeSel.indexOf(")") == -1) {
+            let isAfterWhere = false;
+            let whereKeywordMatch = /\s+where\s+([a-z0-9_]*)/i.exec(beforeSel);
+            if (whereKeywordMatch) {
+              isAfterWhere = true;
+            }
+            this.autocompleteField(vm, ctrlSpace, sobjectName, isAfterWhere);
+            return;
+          }
+          beforeSel = beforeSel.substring(beforeSel.indexOf(")") + 1);
+          beforeSel = beforeSel.trim();
+        }
+        if (beforeSel.startsWith(",")) { // next object
+          beforeSel = beforeSel.substring(1);
+          beforeSel = beforeSel.trim();
+        }
+        if (beforeSel == "") {
+          this.autocompleteObject(vm, ctrlSpace);
+          return;
+        }
+        matchObjName = beforeSel.match(/^([a-z0-9_-]+)/i);
+      }
+      if (beforeSel == "") {
+        this.autocompleteObject(vm, ctrlSpace);
+        return;
+      }
+    }
+    if (beforeSel.toUpperCase().startsWith("WITH")) {
+      vm.autocompleteResults = {
+        sobjectName: "",
+        title: "Suggestions:",
+        results: new Enumerable(keywords)
+          .filter(keyword => keyword.value.toLowerCase().includes(searchTerm.toLowerCase()))
+          .toArray()
+      };
+      return;
+    }
+    //default all remaining keywords
+    vm.autocompleteResults = {
+      sobjectName: "",
+      title: "Suggestions:",
+      results: new Enumerable(keywords)
+        .filter(keyword => keyword.value.toLowerCase().includes(searchTerm.toLowerCase()))
+        .toArray()
+    };
+    return;
+  }
+
+  resultsSort(searchTerm) {
     function sortRank({value, title}) {
       let i = 0;
       if (value.toLowerCase() == searchTerm.toLowerCase()) {
@@ -400,87 +718,244 @@ class Model {
       i++;
       return i;
     }
-    function resultsSort(a, b) {
+    return function(a, b) {
       return sortRank(a) - sortRank(b) || a.rank - b.rank || a.value.localeCompare(b.value);
-    }
+    };
+  }
+  autocompleteObject(vm, ctrlSpace) {
+    let {globalStatus, globalDescribe} = vm.describeInfo.describeGlobal(vm.queryTooling);
+    let query = vm.editor.value;
+    let selStart = vm.editor.selectionStart;
+    let selEnd = vm.editor.selectionEnd;
+    let searchTerm = selStart != selEnd
+      ? query.substring(selStart, selEnd)
+      : query.substring(0, selStart).match(/[a-zA-Z0-9_]*$/)[0];
+    selStart = selEnd - searchTerm.length;
 
-    // If we are just after the "from" keyword, autocomplete the sobject name
-    if (query.substring(0, selStart).match(/(^|\s)from\s*$/i)) {
-      let {globalStatus, globalDescribe} = vm.describeInfo.describeGlobal(useToolingApi);
-      if (!globalDescribe) {
-        switch (globalStatus) {
-          case "loading":
-            vm.autocompleteResults = {
-              sobjectName: "",
-              title: "Loading metadata...",
-              results: []
-            };
-            return;
-          case "loadfailed":
-            vm.autocompleteResults = {
-              sobjectName: "",
-              title: "Loading metadata failed.",
-              results: [{value: "Retry", title: "Retry"}]
-            };
-            vm.autocompleteClick = vm.autocompleteReload.bind(vm);
-            return;
-          default:
-            vm.autocompleteResults = {
-              sobjectName: "",
-              title: "Unexpected error: " + globalStatus,
-              results: []
-            };
-            return;
-        }
+    if (!globalDescribe) {
+      switch (globalStatus) {
+        case "loading":
+          vm.autocompleteResults = {
+            sobjectName: "",
+            title: "Loading metadata...",
+            results: []
+          };
+          return;
+        case "loadfailed":
+          vm.autocompleteResults = {
+            sobjectName: "",
+            title: "Loading metadata failed.",
+            results: [{value: "Retry", title: "Retry", reload: true}]
+          };
+          return;
+        default:
+          vm.autocompleteResults = {
+            sobjectName: "",
+            title: "Unexpected error: " + globalStatus,
+            results: []
+          };
+          return;
       }
-      vm.autocompleteResults = {
-        sobjectName: "",
-        title: "Objects suggestions:",
-        results: new Enumerable(globalDescribe.sobjects)
-          .filter(sobjectDescribe => sobjectDescribe.name.toLowerCase().includes(searchTerm.toLowerCase()) || sobjectDescribe.label.toLowerCase().includes(searchTerm.toLowerCase()))
-          .map(sobjectDescribe => ({value: sobjectDescribe.name, title: sobjectDescribe.label, suffix: " ", rank: 1, autocompleteType: "object", dataType: ""}))
-          .toArray()
-          .sort(resultsSort)
+    }
+    if (ctrlSpace) {
+      let ar = new Enumerable(globalDescribe.sobjects)
+        .filter(sobjectDescribe => sobjectDescribe.queryable && (sobjectDescribe.name.toLowerCase().includes(searchTerm.toLowerCase()) || sobjectDescribe.label.toLowerCase().includes(searchTerm.toLowerCase())))
+        .map(sobjectDescribe => sobjectDescribe.name)
+        .toArray();
+      if (ar.length > 0) {
+        vm.editor.focus();
+        vm.applyEdit(ar.join(", "), selStart, selEnd, "end");
+      }
+      vm.queryAutocompleteHandler();
+      return;
+    }
+    vm.autocompleteResults = {
+      sobjectName: "",
+      title: "Objects suggestions:",
+      results: new Enumerable(globalDescribe.sobjects)
+        .filter(sobjectDescribe => sobjectDescribe.queryable && (sobjectDescribe.name.toLowerCase().includes(searchTerm.toLowerCase()) || sobjectDescribe.label.toLowerCase().includes(searchTerm.toLowerCase())))
+        .map(sobjectDescribe => ({value: sobjectDescribe.name, title: sobjectDescribe.label, suffix: " ", rank: 1, autocompleteType: "object", dataType: ""}))
+        .toArray()
+        .sort(this.resultsSort(searchTerm))
+    };
+  }
+
+  suggestFieldValues(){
+    //previous object suggestion
+    let sobjectName = this.autocompleteResults.sobjectName;
+    let useToolingApi = this.queryTooling;
+    let selStart = this.editor.selectionStart;
+    let selEnd = this.editor.selectionEnd;
+    let query = this.editor.value;
+    let searchTerm = selStart != selEnd
+      ? query.substring(selStart, selEnd)
+      : query.substring(0, selStart).match(/[a-zA-Z0-9_]*$/)[0];
+    selStart = selEnd - searchTerm.length;
+    let contextValueFields = this.autocompleteResults.contextValueFields;
+    let fieldNames = contextValueFields.map(contextValueField => contextValueField.sobjectDescribe.name + "." + contextValueField.field.name).join(", ");
+    if (contextValueFields.length > 1) {
+      this.autocompleteResults = {
+        sobjectName,
+        title: "Multiple possible fields: " + fieldNames,
+        results: []
       };
       return;
     }
-
-    let sobjectName, isAfterFrom;
-    // Find out what sobject we are querying, by using the word after the "from" keyword.
-    // Assuming no subqueries in the select clause, we should find the correct sobjectName. There should be only one "from" keyword, and strings (which may contain the word "from") are only allowed after the real "from" keyword.
-    let fromKeywordMatch = /(^|\s)from\s+([a-z0-9_]*)/i.exec(query);
-    let findKeywordMatch = /(^|\s)find\s+([a-z0-9_]*)/i.exec(query);
-    let graphKeywordMatch = /(^|\s)uiapi\s+([a-z0-9_]*)/i.exec(query);
-    if (fromKeywordMatch) {
-      sobjectName = fromKeywordMatch[2];
-      isAfterFrom = selStart > fromKeywordMatch.index + 1;
-    } else {
-      // We still want to find the from keyword if the user is typing just before the keyword, and there is no space.
-      fromKeywordMatch = /^from\s+([a-z0-9_]*)/i.exec(query.substring(selEnd));
-      if (fromKeywordMatch) {
-        sobjectName = fromKeywordMatch[1];
-        isAfterFrom = false;
-      } else {
-        let title = findKeywordMatch || graphKeywordMatch ? "" : "\"from\" keyword not found";
-        vm.autocompleteResults = {
-          sobjectName: "",
-          title,
-          results: []
+    let contextValueField = contextValueFields[0];
+    let queryMethod = useToolingApi ? "tooling/query" : this.queryAll ? "queryAll" : "query";
+    let acQuery = "select " + contextValueField.field.name + " from " + contextValueField.sobjectDescribe.name;
+    if (searchTerm) {
+      acQuery += " where " + contextValueField.field.name + " like '%" + searchTerm.replace(/([%_\\'])/g, "\\$1") + "%'";
+    }
+    acQuery += " group by " + contextValueField.field.name + " limit 100";
+    this.spinFor(sfConn.rest("/services/data/v" + apiVersion + "/" + queryMethod + "/?q=" + encodeURIComponent(acQuery), {progressHandler: this.autocompleteProgress})
+      .catch(err => {
+        if (err.name != "AbortError") {
+          this.autocompleteResults = {
+            sobjectName,
+            title: "Error: " + err.message,
+            results: []
+          };
+        }
+        return null;
+      })
+      .then(data => {
+        this.autocompleteProgress = {};
+        if (!data) {
+          return;
+        }
+        this.autocompleteResults = {
+          sobjectName,
+          title: fieldNames + " values suggestions:",
+          results: new Enumerable(data.records)
+            .map(record => record[contextValueField.field.name])
+            .filter(value => value)
+            .map(value => ({value: "'" + value + "'", title: value, suffix: " ", rank: 1, autocompleteType: "fieldValue"}))
+            .toArray()
+            .sort(this.resultsSort(searchTerm))
         };
-        return;
+      }));
+    this.autocompleteResults = {
+      sobjectName,
+      title: "Loading " + fieldNames + " values...",
+      results: []
+    };
+  }
+  isInClause(query, start, selStart) {
+    const text = query.substring(start, selStart);
+    const inMatch = text.match(/\s*(includes|excludes|in)\s*\(\s*/i);
+    if (!inMatch) return null;
+
+    // Start after the opening parenthesis
+    let pos = inMatch.index + inMatch[0].length;
+    let parenDepth = 1;
+    let inString = false;
+
+    while (pos < text.length && parenDepth > 0) {
+      const char = text[pos];
+
+      // Skip whitespace only when NOT inside a string (whitespace between values is allowed)
+      if (!inString && (char === " " || char === "\t" || char === "\n" || char === "\r" || char === ",")) {
+        pos++;
+        continue;
       }
-    }
-    // If we are in a subquery, try to detect that.
-    fromKeywordMatch = /\(\s*select.*\sfrom\s+([a-z0-9_]*)/i.exec(query);
-    if (fromKeywordMatch && fromKeywordMatch.index < selStart) {
-      let subQuery = query.substring(fromKeywordMatch.index, selStart);
-      // Try to detect if the subquery ends before the selection
-      if (subQuery.split(")").length < subQuery.split("(").length) {
-        sobjectName = fromKeywordMatch[1];
-        isAfterFrom = selStart > fromKeywordMatch.index + fromKeywordMatch[0].length;
+
+      // Handle SOQL escape character: \ (backslash)
+      if (char === "\\" && inString) {
+        // Escaped character - skip the backslash and the next character
+        // This handles \' (escaped quote) and \\ (escaped backslash)
+        pos += 2;
+        continue;
       }
+
+      // Handle quotes
+      if (char === "'") {
+        // Toggle string state
+        inString = !inString;
+      } else if (!inString) {
+        // Only count parentheses when we're NOT inside a string
+        if (char === "(") {
+          parenDepth++;
+        } else if (char === ")") {
+          parenDepth--;
+          // If we closed the IN clause parenthesis, we're no longer in the IN clause
+          if (parenDepth === 0) {
+            if (pos < text.length) {
+              return this.isInClause(query, start + pos, selStart);
+            } else {
+              return null;
+            }
+          }
+        }
+      }
+      pos++;
     }
-    vm.updateCurrentTabName(sobjectName);
+
+    // If we reach here, we're still inside the IN clause (parenDepth > 0)
+    // or we're at the end of the text while still inside
+    return {0: query.substring(start + inMatch.index, start + pos), 1: inMatch[1]};
+  }
+  autocompleteField(vm, ctrlSpace, sobjectName, isAfterWhere) {
+    let useToolingApi = vm.queryTooling;
+    let selStart = vm.editor.selectionStart;
+    let selEnd = vm.editor.selectionEnd;
+    let query = vm.editor.value;
+    let searchTerm = selStart != selEnd
+      ? query.substring(selStart, selEnd)
+      : query.substring(0, selStart).match(/[a-zA-Z0-9_]*$/)[0];
+    selStart = selEnd - searchTerm.length;
+
+    /*
+        * The context of a field is used to support queries on relationship fields.
+        *
+        * For example: If the cursor is at the end of the query "select Id from Contact where Account.Owner.Usern"
+        * then the the searchTerm we want to autocomplete is "Usern", the contextPath is "Account.Owner." and the sobjectName is "Contact"
+        *
+        * When autocompleting field values in the query "select Id from Contact where Account.Type = 'Cus"
+        * then the searchTerm we want to autocomplete is "Cus", the fieldName is "Type", the contextPath is "Account." and the sobjectName is "Contact"
+        */
+
+    let contextEnd = selStart;
+    //after limit no proposition of field or field value
+    if (query.substring(0, selStart).match(/(\s+limit)\s+[0-9]*\s*$/i)) {
+      vm.autocompleteResults = {
+        sobjectName,
+        title: "LIMIT suggestions:",
+        results: [{value: "1", title: "1", suffix: " ", rank: 1, autocompleteType: "variable", dataType: ""},
+          {value: "10", title: "10", suffix: " ", rank: 1, autocompleteType: "variable", dataType: ""},
+          {value: "100", title: "100", suffix: " ", rank: 1, autocompleteType: "variable", dataType: ""}
+        ]
+      };
+      return; // don't autocomplete after LIMIT
+    }
+    // If we are on the right hand side of a comparison operator, autocomplete field values
+    //opérator are = < > <= >= != includes() excludes() in like
+    // Optimized regex: prevent catastrophic backtracking
+    //let isFieldValue = query.substring(0, selStart).match(/\s*(<|>|<=|>=|=|!=|like)\s*('[^']*|\S*)$/i) || query.substring(0, selStart).match(/\s*(includes|excludes|in)\s*\(\s*(?:(?:'[^']*'\s*,\s*)+|')('?[^'\s]*)$/i);
+    let isFieldValue = query.substring(0, selStart).match(/\s*(<|>|<=|>=|=|!=|like)\s*('[^']*|\S*)$/i) || this.isInClause(query, 0, selStart);
+    let fieldName = null;
+    if (isFieldValue) {
+      let fieldEnd = selStart - isFieldValue[0].length;
+      fieldName = query.substring(0, fieldEnd).match(/[a-zA-Z0-9_]+$/)[0];
+      contextEnd = fieldEnd - fieldName.length;
+    }
+    let isTypeOfWhen = !isAfterWhere && query.substring(0, selStart).match(/\s+TYPEOF\s+([a-z0-9_]*)\s+(?:WHEN\s+[a-z0-9_-]*\s+THEN\s+[a-z0-9_.]*\s+)*WHEN\s+\S*$/i);
+    let isTypeOfThen = !isAfterWhere && query.substring(0, selStart).match(/\s+TYPEOF\s+(?:[a-z0-9_]*)\s+(?:WHEN\s+[a-z0-9_-]*\s+THEN\s+[a-z0-9_.]*\s+)*WHEN\s+(\S*)\s+THEN\s+\S*$/i);
+    let isTypeOfEnd = !isAfterWhere && query.substring(0, selStart).match(/\s+TYPEOF\s+(?:[a-z0-9_]*)\s+(?:WHEN\s+[a-z0-9_-]*\s+THEN\s+[a-z0-9_.]*\s+)*WHEN\s+(\S*)\s+THEN\s+\S*\s+$/i);
+    let isAfterOrderBy = query.substring(0, selStart).match(/[\n\s()]+ORDER\s+BY\s*/i);
+    let isAfterGroupBy = query.substring(0, selStart).match(/[\n\s()]+GROUP\s+BY\s*/i);
+
+    /*
+    contextSobjectDescribes is a set of describe results for the relevant context sobjects.
+    Example: "select Subject, Who.Name from Task"
+    The context sobjects for "Subject" is {"Task"}.
+    The context sobjects for "Who" is {"Task"}.
+    The context sobjects for "Name" is {"Contact", "Lead"}.
+    */
+    let contextPath = query.substring(0, contextEnd).match(/[a-zA-Z0-9_.]*$/)[0];
+    if (isTypeOfThen) {
+      sobjectName = isTypeOfThen[1];
+    }
     let {sobjectStatus, sobjectDescribe} = vm.describeInfo.describeSobject(useToolingApi, sobjectName);
     if (!sobjectDescribe) {
       switch (sobjectStatus) {
@@ -495,9 +970,8 @@ class Model {
           vm.autocompleteResults = {
             sobjectName,
             title: "Loading " + sobjectName + " metadata failed.",
-            results: [{value: "Retry", title: "Retry"}]
+            results: [{value: "Retry", title: "Retry", reload: true}]
           };
-          vm.autocompleteClick = vm.autocompleteReload.bind(vm);
           return;
         case "notfound":
           vm.autocompleteResults = {
@@ -515,62 +989,38 @@ class Model {
           return;
       }
     }
-
-    /*
-     * The context of a field is used to support queries on relationship fields.
-     *
-     * For example: If the cursor is at the end of the query "select Id from Contact where Account.Owner.Usern"
-     * then the the searchTerm we want to autocomplete is "Usern", the contextPath is "Account.Owner." and the sobjectName is "Contact"
-     *
-     * When autocompleting field values in the query "select Id from Contact where Account.Type = 'Cus"
-     * then the searchTerm we want to autocomplete is "Cus", the fieldName is "Type", the contextPath is "Account." and the sobjectName is "Contact"
-     */
-
-    let contextEnd = selStart;
-
-    // If we are on the right hand side of a comparison operator, autocomplete field values
-    let isFieldValue = query.substring(0, selStart).match(/\s*[<>=!]+\s*('?[^'\s]*)$/);
-
-    // In clause on picklist field
-    let isInWithValues = query.substring(0, selStart).match(/\s*in\s*\(\s*(?:(?:'[^']*'\s*,\s*)+|')('?[^'\s]*)$/i);
-    let inValuesUtilized = "";
-    if (isInWithValues){
-      if (isInWithValues[0] && isInWithValues[0].match(/\s*in\s*\(\s*(?:')$/i)){ // extra single quote
-        selStart -= 1;
-        isInWithValues[0] = isInWithValues[0].substring(0, isInWithValues[0].length - 1);
-      }
-      isFieldValue = isInWithValues;
-      inValuesUtilized = isInWithValues[0].toLowerCase();
-    }
-
-    let fieldName = null;
-    if (isFieldValue) {
-      let fieldEnd = selStart - isFieldValue[0].length;
-      fieldName = query.substring(0, fieldEnd).match(/[a-zA-Z0-9_]*$/)[0];
-      contextEnd = fieldEnd - fieldName.length;
-      selStart -= isFieldValue[1].length;
-    }
-
-    /*
-    contextSobjectDescribes is a set of describe results for the relevant context sobjects.
-    Example: "select Subject, Who.Name from Task"
-    The context sobjects for "Subject" is {"Task"}.
-    The context sobjects for "Who" is {"Task"}.
-    The context sobjects for "Name" is {"Contact", "Lead"}.
-    */
     let contextSobjectDescribes = new Enumerable([sobjectDescribe]);
-    let contextPath = query.substring(0, contextEnd).match(/[a-zA-Z0-9_.]*$/)[0];
     let sobjectStatuses = new Map(); // Keys are error statuses, values are an object name with that status. Only one object name in the value, since we only show one error message.
+    let lastIsPolymorph = false;
     if (contextPath) {
       let contextFields = contextPath.split(".");
       contextFields.pop(); // always empty
       for (let referenceFieldName of contextFields) {
         let newContextSobjectDescribes = new Set();
-        for (let referencedSobjectName of contextSobjectDescribes
+        let refTos = contextSobjectDescribes
           .flatMap(contextSobjectDescribe => contextSobjectDescribe.fields)
           .filter(field => field.relationshipName && field.relationshipName.toLowerCase() == referenceFieldName.toLowerCase())
-          .flatMap(field => field.referenceTo)
-        ) {
+          .flatMap(field => field.referenceTo).toArray();
+        if (refTos.length > 10) {
+          vm.autocompleteResults = {
+            sobjectName,
+            contextPath,
+            title: "Field suggestions:",
+            results: [{value: "Id", title: "Id", suffix: (isAfterWhere || isAfterGroupBy || isAfterOrderBy) ? " " : ", ", rank: 2, autocompleteType: "fieldName", dataType: "id"},
+              {value: "Type", title: "Type", suffix: (isAfterWhere || isAfterGroupBy || isAfterOrderBy) ? " " : ", ", rank: 2, autocompleteType: "fieldName", dataType: "string"},
+              {value: "Name", title: "Name", suffix: (isAfterWhere || isAfterGroupBy || isAfterOrderBy) ? " " : ", ", rank: 2, autocompleteType: "fieldName", dataType: "string"},
+              {value: "CreatedBy.", title: "CreatedBy", suffix: "", rank: 2, autocompleteType: "relationshipName", dataType: ""},
+              {value: "LastModifiedBy.", title: "LastModifiedBy", suffix: "", rank: 2, autocompleteType: "relationshipName", dataType: ""},
+              {value: "LastModifiedById", title: "LastModifiedById", suffix: (isAfterWhere || isAfterGroupBy || isAfterOrderBy) ? " " : ", ", rank: 2, autocompleteType: "fieldName", dataType: "reference"},
+              {value: "CreatedById", title: "CreatedById", suffix: (isAfterWhere || isAfterGroupBy || isAfterOrderBy) ? " " : ", ", rank: 2, autocompleteType: "fieldName", dataType: "reference"},
+              {value: "CreatedDate", title: "CreatedDate", suffix: (isAfterWhere || isAfterGroupBy || isAfterOrderBy) ? " " : ", ", rank: 2, autocompleteType: "fieldName", dataType: "datetime"},
+              {value: "LastModifiedDate", title: "LastModifiedDate", suffix: (isAfterWhere || isAfterGroupBy || isAfterOrderBy) ? " " : ", ", rank: 2, autocompleteType: "fieldName", dataType: "datetime"}
+            ]
+          };
+          return;
+        }
+        lastIsPolymorph = (refTos.length > 1);
+        for (let referencedSobjectName of refTos) {
           let {sobjectStatus, sobjectDescribe} = vm.describeInfo.describeSobject(useToolingApi, referencedSobjectName);
           if (sobjectDescribe) {
             newContextSobjectDescribes.add(sobjectDescribe);
@@ -595,9 +1045,8 @@ class Model {
         vm.autocompleteResults = {
           sobjectName,
           title: "Loading " + sobjectStatuses.get("loadfailed") + " metadata failed.",
-          results: [{value: "Retry", title: "Retry"}]
+          results: [{value: "Retry", title: "Retry", reload: true}]
         };
-        vm.autocompleteClick = vm.autocompleteReload.bind(vm);
         return;
       }
       if (sobjectStatuses.has("notfound")) {
@@ -623,8 +1072,21 @@ class Model {
       };
       return;
     }
+    let isAfterHaving = query.substring(0, selStart).match(/[\n\s()]+(HAVING)[\n\s()]+[a-zA-Z0-9.-_()]+[\n\s()]+\S*$/i);
+    let isOperator = isAfterWhere && (isAfterHaving || (!isAfterOrderBy && !isAfterGroupBy && query.substring(0, selStart).match(/[\n\s()]+(AND|WHERE|OR)[\n\s()]+[a-zA-Z0-9.-_()]+[\n\s()]+\S*$/i)));
+    let isBooleanOperator = isAfterWhere && !isAfterOrderBy && !isAfterGroupBy && !isFieldValue && !isOperator && query.substring(0, selStart).match(/(\s*[<>=!]+|(?:\s+not)?\s+(includes|excludes|in)\s*\(|\s+like)\s*\(?(?:[^,]*,)*('?[^'\s]*'?)\s+$/i);
 
     if (isFieldValue) {
+      //check if fieldname is polymorphique field
+      if (fieldName.toLowerCase() == "type"
+        && contextPath != null
+        && (contextPath.toLowerCase().endsWith("who.")
+        || contextPath.toLowerCase().endsWith("what.")
+        || contextPath.toLowerCase().endsWith("owner.")
+        || contextPath.toLowerCase().endsWith("LinkedEntity."))) {
+        this.autocompleteObject(vm, ctrlSpace);
+        return;
+      }
       // Autocomplete field values
       let contextValueFields = contextSobjectDescribes
         .flatMap(sobjectDescribe => sobjectDescribe.fields
@@ -643,64 +1105,11 @@ class Model {
       let fieldNames = contextValueFields.map(contextValueField => contextValueField.sobjectDescribe.name + "." + contextValueField.field.name).join(", ");
       if (ctrlSpace) {
         // Since this performs a Salesforce API call, we ask the user to opt in by pressing Ctrl+Space
-        if (contextValueFields.length > 1) {
-          vm.autocompleteResults = {
-            sobjectName,
-            title: "Multiple possible fields: " + fieldNames,
-            results: []
-          };
-          return;
-        }
-        let contextValueField = contextValueFields[0];
-        let queryMethod = useToolingApi ? "tooling/query" : vm.queryAll ? "queryAll" : "query";
-        let whereClause = contextValueField.field.name + " like '%" + searchTerm.replace(/([\\'])/g, "\\$1") + "%'";
-        if (contextValueField.sobjectDescribe.name.toLowerCase() === "recordtype"){
-          let sobject = contextPath.split(".")[0];
-          sobject = sobject.toLowerCase() === "recordtype" ? vm.autocompleteResults.sobjectName : sobject;
-          whereClause += vm.autocompleteResults.sobjectName ? " AND SobjectType = '" + sobject + "'" : "";
-        }
-        let acQuery = "SELECT " + contextValueField.field.name + " FROM " + contextValueField.sobjectDescribe.name + " WHERE " + whereClause + " GROUP BY " + contextValueField.field.name + " LIMIT 100";
-
-        vm.spinFor(sfConn.rest("/services/data/v" + apiVersion + "/" + queryMethod + "/?q=" + encodeURIComponent(acQuery), {progressHandler: vm.autocompleteProgress})
-          .catch(err => {
-            if (err.name != "AbortError") {
-              vm.autocompleteResults = {
-                sobjectName,
-                title: "Error: " + err.message,
-                results: []
-              };
-            }
-            return null;
-          })
-          .then(data => {
-            vm.autocompleteProgress = {};
-            if (!data) {
-              return;
-            }
-            vm.autocompleteResults = {
-              sobjectName,
-              title: fieldNames + " values suggestions:",
-              results: new Enumerable(data.records)
-                .map(record => record[contextValueField.field.name])
-                .filter(value => value)
-                .map(value => ({value: "'" + value + "'", title: value, suffix: " ", rank: 1, autocompleteType: "fieldValue"}))
-                .toArray()
-                .sort(resultsSort)
-            };
-          }));
-        vm.autocompleteResults = {
-          sobjectName,
-          title: "Loading " + fieldNames + " values...",
-          results: []
-        };
+        vm.suggestFieldValues();
         return;
       }
       let ar = new Enumerable(contextValueFields).flatMap(function* ({field}) {
-        yield* field.picklistValues.filter(
-          pickVal => !inValuesUtilized.includes(pickVal.value.toLowerCase())
-        ).map(
-          pickVal => ({value: "'" + pickVal.value + "'", title: pickVal.label, suffix: " ", rank: 1, autocompleteType: "picklistValue", dataType: ""})
-        );
+        yield* field.picklistValues.map(pickVal => ({value: "'" + pickVal.value + "'", title: pickVal.label ?? pickVal.value, suffix: " ", rank: 1, autocompleteType: "picklistValue", dataType: ""}));
         if (field.type == "boolean") {
           yield {value: "true", title: "true", suffix: " ", rank: 1};
           yield {value: "false", title: "false", suffix: " ", rank: 1};
@@ -737,7 +1146,7 @@ class Model {
           yield {value: "LAST_N_DAYS:n", title: "For the number n provided, starts 12:00:00 of the current day and continues for the last n days.", suffix: " ", rank: 1, autocompleteType: "variable", dataType: ""};
           yield {value: "NEXT_N_DAYS:n", title: "For the number n provided, starts 12:00:00 of the current day and continues for the next n days.", suffix: " ", rank: 1, autocompleteType: "variable", dataType: ""};
           yield {value: "NEXT_N_WEEKS:n", title: "For the number n provided, starts 12:00:00 of the first day of the next week and continues for the next n weeks.", suffix: " ", rank: 1, autocompleteType: "variable", dataType: ""};
-          yield {value: "N_DAYS_AGO:n", title: "Starts at 12:00:00 AM on the day n days before the current day and continues for 24 hours. (The range doesn't include today.)", suffix: " ", rank: 1, autocompleteType: "variable", dataType: ""};
+          yield {value: "N_DAYS_AGO:n", title: "Starts at 12:00:00 AM on the day n days before the current day and continues for 24 hours. (The range doesn’t include today.)", suffix: " ", rank: 1, autocompleteType: "variable", dataType: ""};
           yield {value: "LAST_N_WEEKS:n", title: "For the number n provided, starts 12:00:00 of the last day of the previous week and continues for the last n weeks.", suffix: " ", rank: 1, autocompleteType: "variable", dataType: ""};
           yield {value: "N_WEEKS_AGO:n", title: "Starts at 12:00:00 AM on the first day of the month that started n months before the start of the current month and continues for all the days of that month.", suffix: " ", rank: 1, autocompleteType: "variable", dataType: ""};
           yield {value: "NEXT_N_MONTHS:n", title: "For the number n provided, starts 12:00:00 of the first day of the next month and continues for the next n months.", suffix: " ", rank: 1, autocompleteType: "variable", dataType: ""};
@@ -774,59 +1183,460 @@ class Model {
       })
         .filter(res => res.value.toLowerCase().includes(searchTerm.toLowerCase()) || res.title.toLowerCase().includes(searchTerm.toLowerCase()))
         .toArray()
-        .sort(resultsSort);
+        .sort(this.resultsSort(searchTerm));
       vm.autocompleteResults = {
         sobjectName,
+        isFieldValue,
+        contextValueFields,
         title: fieldNames + (ar.length == 0 ? " values (Press Ctrl+Space to load suggestions):" : " values:"),
         results: ar
       };
       return;
-    } else {
-      // Autocomplete field names and functions
-      if (ctrlSpace) {
-        let includeFormula = localStorage.getItem("includeFormulaFieldsFromExportAutocomplete") !== "false";
-        let ar = contextSobjectDescribes
-          .flatMap(sobjectDescribe => sobjectDescribe.fields)
-          .filter(field => (field.name.toLowerCase().includes(searchTerm.toLowerCase()) || field.label.toLowerCase().includes(searchTerm.toLowerCase())) && (includeFormula || !field.calculated))
-          .map(field => contextPath + field.name)
-          .toArray();
-        if (ar.length > 0) {
-          vm.queryInput.focus();
-          vm.queryInput.setRangeText(ar.join(", ") + (isAfterFrom ? " " : ""), selStart - contextPath.length, selEnd, "end");
-          vm.updateCurrentTabQuery(vm.queryInput.value);
-        }
-        vm.queryAutocompleteHandler();
-        return;
-      }
+    }
+    if (isTypeOfWhen) {
+      let fieldName = isTypeOfWhen[1];
       vm.autocompleteResults = {
         sobjectName,
-        title: contextSobjectDescribes.map(sobjectDescribe => sobjectDescribe.name).toArray().join(", ") + " fields suggestions:",
+        isField: false,
+        contextPath,
+        title: "typeof suggestions:",
         results: contextSobjectDescribes
           .flatMap(sobjectDescribe => sobjectDescribe.fields)
-          .filter(field => field.name.toLowerCase().includes(searchTerm.toLowerCase()) || field.label.toLowerCase().includes(searchTerm.toLowerCase()))
+          .filter(field => field.type != "address" && field.relationshipName && field.relationshipName.toLowerCase() == fieldName.toLowerCase())
           .flatMap(function* (field) {
-            yield {value: field.name, title: field.label, suffix: isAfterFrom ? " " : ", ", rank: 1, autocompleteType: "fieldName", dataType: field.type};
-            if (field.relationshipName) {
-              yield {value: field.relationshipName + ".", title: field.label, suffix: "", rank: 1, autocompleteType: "relationshipName", dataType: ""};
+            for (let refto of field.referenceTo) {
+              yield {value: refto, title: refto, suffix: " THEN  END", rank: 1, autocompleteType: "object", dataType: ""};
             }
           })
-          .concat(
-            new Enumerable(["FIELDS(ALL)", "FIELDS(STANDARD)", "FIELDS(CUSTOM)", "AVG", "COUNT", "COUNT_DISTINCT", "MIN", "MAX", "SUM", "CALENDAR_MONTH", "CALENDAR_QUARTER", "CALENDAR_YEAR", "DAY_IN_MONTH", "DAY_IN_WEEK", "DAY_IN_YEAR", "DAY_ONLY", "FISCAL_MONTH", "FISCAL_QUARTER", "FISCAL_YEAR", "HOUR_IN_DAY", "WEEK_IN_MONTH", "WEEK_IN_YEAR", "toLabel", "convertTimezone", "convertCurrency", "FORMAT", "GROUPING"])
-              .filter(fn => fn.toLowerCase().startsWith(searchTerm.toLowerCase()))
-              .map(fn => {
-                if (fn.includes(")")) { //Exception to easily support functions with hardcoded parameter options
-                  return {value: fn, title: fn, suffix: "", rank: 2, autocompleteType: "variable", dataType: ""};
-                } else {
-                  return {value: fn, title: fn + "()", suffix: "(", rank: 2, autocompleteType: "variable", dataType: ""};
-                }
-              })
-          )
           .toArray()
-          .sort(resultsSort)
+          .sort(this.resultsSort(searchTerm))
       };
       return;
     }
+
+    let operators = [];
+    if (isOperator) {
+      operators.push({value: "IN", title: "IN", suffix: "", rank: 1, autocompleteType: "keyword", dataType: ""},
+        {value: "INCLUDES(", title: "INCLUDES", suffix: ")", rank: 1, autocompleteType: "keyword", dataType: ""},
+        {value: "EXCLUDES(", title: "EXCLUDES", suffix: ")", rank: 1, autocompleteType: "keyword", dataType: ""},
+        {value: "LIKE", title: "LIKE", suffix: "", rank: 1, autocompleteType: "keyword", dataType: ""},
+        {value: "=", title: "=", suffix: "", rank: 1, autocompleteType: "keyword", dataType: ""},
+        {value: "<", title: "<", suffix: "", rank: 1, autocompleteType: "keyword", dataType: ""},
+        {value: ">", title: ">", suffix: "", rank: 1, autocompleteType: "keyword", dataType: ""},
+        {value: "<=", title: "<=", suffix: "", rank: 1, autocompleteType: "keyword", dataType: ""},
+        {value: ">=", title: ">=", suffix: "", rank: 1, autocompleteType: "keyword", dataType: ""},
+        {value: "!=", title: "!=", suffix: "", rank: 1, autocompleteType: "keyword", dataType: ""},
+        {value: "NOT", title: "NOT", suffix: "", rank: 1, autocompleteType: "keyword", dataType: ""});
+
+    } else if (isBooleanOperator) {
+      operators.push({value: "AND", title: "AND", suffix: "", rank: 1, autocompleteType: "keyword", dataType: ""},
+        {value: "OR", title: "OR", suffix: "", rank: 1, autocompleteType: "keyword", dataType: ""},
+        {value: "GROUP", title: "GROUP BY", suffix: " BY", rank: 1, autocompleteType: "keyword", dataType: ""},
+        {value: "ORDER", title: "ORDER BY", suffix: " BY", rank: 1, autocompleteType: "keyword", dataType: ""},
+        {value: "LIMIT", title: "LIMIT", suffix: "", rank: 1, autocompleteType: "keyword", dataType: ""},
+        {value: "HAVING", title: "HAVING", suffix: "", rank: 1, autocompleteType: "keyword", dataType: ""});
+    } else if (isAfterOrderBy) {
+      operators.push({value: "ASC", title: "ASC", suffix: "", rank: 1, autocompleteType: "keyword", dataType: ""},
+        {value: "DESC", title: "DESC", suffix: "", rank: 1, autocompleteType: "keyword", dataType: ""},
+        {value: "HAVING", title: "HAVING", suffix: "", rank: 1, autocompleteType: "keyword", dataType: ""},
+        {value: "LIMIT", title: "LIMIT", suffix: "", rank: 1, autocompleteType: "keyword", dataType: ""});
+    } else if (isAfterGroupBy) {
+      operators.push({value: "HAVING", title: "HAVING", suffix: "", rank: 1, autocompleteType: "keyword", dataType: ""},
+        {value: "LIMIT", title: "LIMIT", suffix: "", rank: 1, autocompleteType: "keyword", dataType: ""},
+        {value: "ORDER", title: "ORDER BY", suffix: " BY", rank: 1, autocompleteType: "keyword", dataType: ""},
+        {value: "ROLLUP", title: "ROLLUP", suffix: "", rank: 1, autocompleteType: "keyword", dataType: ""});
+    } else if (isTypeOfEnd) {
+      operators.push({value: "WHEN", title: "WHEN", suffix: "", rank: 1, autocompleteType: "keyword", dataType: ""});
+      operators.push({value: "END", title: "END", suffix: "", rank: 1, autocompleteType: "keyword", dataType: ""});
+    }
+    if (lastIsPolymorph) {
+      operators.push({value: "type", title: "type", suffix: (isAfterWhere || isAfterGroupBy || isAfterOrderBy) ? " " : ", ", rank: 1, autocompleteType: "fieldName", dataType: "string"});
+    }
+    let prepend = new Enumerable(operators)
+      .filter(fn => fn.value.toLowerCase().startsWith(searchTerm.toLowerCase()));
+      // Autocomplete field names and functions
+    if (ctrlSpace) {
+      let ar = contextSobjectDescribes
+        .flatMap(sobjectDescribe => sobjectDescribe.fields)
+        .filter(field => field.name.toLowerCase().includes(searchTerm.toLowerCase()) || field.label.toLowerCase().includes(searchTerm.toLowerCase()))
+        .filter(field => field.type != "address")
+        .map(field => contextPath + field.name)
+        .toArray();
+      if (ar.length > 0) {
+        vm.editor.focus();
+        vm.applyEdit(ar.join(", ") + (isAfterWhere ? " " : ""), selStart - contextPath.length, selEnd, "end");
+      }
+      vm.queryAutocompleteHandler();
+      return;
+    }
+    vm.autocompleteResults = {
+      sobjectName,
+      isField: true,
+      contextPath,
+      title: contextSobjectDescribes.map(sobjectDescribe => sobjectDescribe.name).toArray().join(", ") + " fields suggestions:",
+      results: contextSobjectDescribes
+        .flatMap(sobjectDescribe => sobjectDescribe.fields)
+        .filter(field => field.type != "address")
+        .flatMap(function* (field) {
+          yield {value: field.name, title: field.label, suffix: (isAfterWhere || isAfterGroupBy || isAfterOrderBy) ? " " : ", ", rank: 2, autocompleteType: "fieldName", dataType: field.type};
+          if (field.relationshipName) {
+            yield {value: field.relationshipName + ".", title: field.label, suffix: "", rank: 2, autocompleteType: "relationshipName", dataType: ""};
+            if (field.referenceTo != null && field.referenceTo.length > 1) {
+              yield {value: "TYPEOF " + field.relationshipName, title: "TYPEOF " + field.label, suffix: " WHEN ", rank: 3, autocompleteType: "variable", dataType: ""};
+            }
+          }
+        })
+        .filter(field => field.value.toLowerCase().includes(searchTerm.toLowerCase()) || field.title.toLowerCase().includes(searchTerm.toLowerCase()))
+        .concat(prepend)
+        .concat(
+          new Enumerable(["FIELDS(ALL)", "FIELDS(STANDARD)", "FIELDS(CUSTOM)", "AVG", "COUNT", "COUNT_DISTINCT", "MIN", "MAX", "SUM", "CALENDAR_MONTH", "CALENDAR_QUARTER", "CALENDAR_YEAR", "DAY_IN_MONTH", "DAY_IN_WEEK", "DAY_IN_YEAR", "DAY_ONLY", "FISCAL_MONTH", "FISCAL_QUARTER", "FISCAL_YEAR", "HOUR_IN_DAY", "WEEK_IN_MONTH", "WEEK_IN_YEAR", "convertTimezone", "toLabel", "convertCurrency", "FORMAT", "GROUPING"])
+            .filter(fn => fn.toLowerCase().startsWith(searchTerm.toLowerCase()))
+            .map(fn => {
+              if (fn.includes(")")) { //Exception to easily support functions with hardcoded parameter options
+                return {value: fn, title: fn, suffix: "", rank: 3, autocompleteType: "variable", dataType: ""};
+              } else {
+                return {value: fn, title: fn + "()", suffix: "(", rank: 3, autocompleteType: "variable", dataType: ""};
+              }
+            })
+        )
+        .toArray()
+        .sort(this.resultsSort(searchTerm))
+    };
   }
+
+  autocompleteRelation(ctx, suggestRelation) {
+    let useToolingApi = ctx.vm.queryTooling;
+    let selStart = ctx.vm.editor.selectionStart;
+    let selEnd = ctx.vm.editor.selectionEnd;
+    let query = ctx.vm.editor.value;
+    let searchTerm = selStart != selEnd
+      ? query.substring(selStart, selEnd)
+      : query.substring(0, selStart).match(/[a-zA-Z0-9_]*$/)[0];
+    selStart = selEnd - searchTerm.length;
+
+    let {sobjectStatus, sobjectDescribe} = ctx.vm.describeInfo.describeSobject(useToolingApi, ctx.parentSObjectName);
+    if (!sobjectDescribe) {
+      switch (sobjectStatus) {
+        case "loading":
+          ctx.vm.autocompleteResults = {
+            sobjectName: ctx.parentSObjectName,
+            title: "Loading " + ctx.parentSObjectName + " metadata...",
+            results: []
+          };
+          return;
+        case "loadfailed":
+          ctx.vm.autocompleteResults = {
+            sobjectName: ctx.parentSObjectName,
+            title: "Loading " + ctx.parentSObjectName + " metadata failed.",
+            results: [{value: "Retry", title: "Retry", reload: true}]
+          };
+          return;
+        case "notfound":
+          ctx.vm.autocompleteResults = {
+            sobjectName: ctx.parentSObjectName,
+            title: "Unknown object: " + ctx.parentSObjectName,
+            results: []
+          };
+          return;
+        default:
+          ctx.vm.autocompleteResults = {
+            sobjectName: ctx.parentSObjectName,
+            title: "Unexpected error for object: " + ctx.parentSObjectName + ": " + sobjectStatus,
+            results: []
+          };
+          return;
+      }
+    }
+    let contextSobjectDescribes = new Enumerable([sobjectDescribe]);
+    let ar = contextSobjectDescribes
+      .flatMap(sobjectDescribe => sobjectDescribe.childRelationships)
+      .filter(relation => relation.relationshipName && (!ctx.fromObject || relation.relationshipName.toLowerCase().startsWith(ctx.fromObject.toLowerCase())))
+      .map(rel => ({value: rel.relationshipName, title: rel.relationshipName + "(" + rel.childSObject + "." + rel.field + ")", suffix: " ", rank: 1, autocompleteType: "object", dataType: rel.childSObject}))
+      .toArray()
+      .sort(this.resultsSort(searchTerm));
+    if (ctx.ctrlSpace) {
+      if (ar.length > 0) {
+        let rel = ar[0];
+        ctx.sobjectName = rel.dataType;
+      }
+      this.selectSuggestion();
+      return;
+    }
+    if (suggestRelation) {
+      ctx.vm.autocompleteResults = {
+        sobjectName: ctx.parentSObjectName,
+        title: "Relations suggestions:",
+        results: ar
+      };
+    } else {
+      ctx.sobjectName = ar
+        .filter(relation => relation.value && (ctx.fromObject && relation.value.toLowerCase() == ctx.fromObject.toLowerCase()))
+        .map(rel => rel.dataType).shift();
+    }
+    return;
+  }
+
+  /**
+   * SOQL query autocomplete handling.
+   * Put caret at the end of a word or select some text to autocomplete it.
+   * Searches for both label and API name.
+   * Autocompletes sobject names after the "from" keyword.
+   * Autocompletes field names, if the "from" keyword exists followed by a valid object name.
+   * Supports relationship fields.
+   * Autocompletes field values (picklist values, date constants, boolean values).
+   * Autocompletes any textual field value by performing a Salesforce API query when Ctrl+Space is pressed.
+   * Inserts all autocomplete field suggestions when Ctrl+Space is pressed.
+   * Supports subqueries in where clauses, but not in select clauses.
+   */
+  queryAutocompleteHandler(e = {}) {
+    let vm = this; // eslint-disable-line consistent-this
+    if (!vm.editor) return; // editor not yet mounted; describeInfo callbacks may fire before Editor.componentDidMount
+    let useToolingApi = vm.queryTooling;
+    let query = vm.editor.value;
+    let selStart = vm.editor.selectionStart;
+    let selEnd = vm.editor.selectionEnd;
+    let ctrlSpace = e.ctrlSpace;
+    if (e.inputType == "insertLineBreak") {
+      let lastLine = query.substring(0, selStart - 1);//remove inserted break
+      lastLine = lastLine.substring(lastLine.lastIndexOf("\n") + 1);
+      let m = lastLine.match(/^\s+/);
+      if (m) {
+        vm.applyEdit(m[0], selStart, selEnd, "end");
+      }
+    }
+    if (this.isSearchMode()) {
+      this.searchAutocompleteHandler(e);
+      return;
+    }
+
+    // Skip the calculation when no change is made. This improves performance and prevents async operations (Ctrl+Space) from being canceled when they should not be.
+    let newAutocompleteState = [useToolingApi, query, selStart, selEnd].join("$");
+    if (newAutocompleteState == vm.autocompleteState && !ctrlSpace && !e.newDescribe) {
+      return;
+    }
+    vm.autocompleteState = newAutocompleteState;
+
+    // Cancel any async operation since its results will no longer be relevant.
+    if (vm.autocompleteProgress.abort) {
+      vm.autocompleteProgress.abort();
+    }
+
+    // Find the token we want to autocomplete. This is the selected text, or the last word before the cursor.
+    let searchTerm = selStart != selEnd
+      ? query.substring(selStart, selEnd)
+      : query.substring(0, selStart).match(/[a-zA-Z0-9_]*$/)[0];
+    selStart = selEnd - searchTerm.length;
+
+    let sobjectName, isAfterFrom;
+    // Find out what sobject we are querying, by using the word after the "from" keyword.
+    let fromRegEx = /(^|\s)from\s+([a-z0-9_]*)/gi;
+    let fromKeywordMatch;
+    let fromIdx = 0;
+    //skip subquery by checking that we have same number of open and close parenthesis before
+    while ((fromKeywordMatch = fromRegEx.exec(query)) !== null) {
+      fromIdx = fromKeywordMatch.index + fromKeywordMatch[0].length;
+      let beforeFrom = query.substring(0, fromKeywordMatch.index);
+      let openParenthesisSplit = beforeFrom.split("(");
+      if (sobjectName //in sub query after from
+        && isAfterFrom
+        && selStart > beforeFrom.toLowerCase().lastIndexOf("select") // after start of subquery
+        && selStart <= fromKeywordMatch.index + query.substring(fromKeywordMatch.index).indexOf(")")) {
+        sobjectName = fromKeywordMatch[2];
+        isAfterFrom = selStart > fromKeywordMatch.index + 1;
+        break;
+      }
+      if (!beforeFrom
+        || (openParenthesisSplit.length == beforeFrom.split(")").length) // same number of open and close parenthesis = no more in subquery
+        || !openParenthesisSplit[openParenthesisSplit.length - 1].trim().toLowerCase().startsWith("select")) { // not a subquery
+        sobjectName = fromKeywordMatch[2];
+        isAfterFrom = selStart > fromKeywordMatch.index + 1;
+      }
+    }
+    // If we are just after the last "from" keyword, autocomplete the sobject name
+    fromRegEx = /(^|\s)from\s*$/gi;
+    let fromKeywordMatch2 = fromRegEx.exec(query.substring(0, selStart));
+    if (fromKeywordMatch2) {
+      let beforeFrom = query.substring(0, fromKeywordMatch2.index);
+      let openParenthesisSplit = beforeFrom.split("(");
+      //not in subquery before main from
+      if (!beforeFrom //nothing before
+        || (beforeFrom.split("(").length == beforeFrom.split(")").length) //not in subquery before main from
+        || !openParenthesisSplit[openParenthesisSplit.length - 1].trim().toLowerCase().startsWith("select")
+        || isAfterFrom) { // after main from => Id IN (SELECT Id...)
+        this.autocompleteObject(vm, false);
+        return;
+      }
+    }
+    if (!sobjectName) {
+      if (query.substring(0, selStart).toLowerCase().indexOf("select") < 0) {
+        vm.autocompleteResults = {
+          sobjectName: "",
+          title: "",
+          results: [{value: "SELECT", title: "SELECT", suffix: " ", rank: 1, autocompleteType: "keyword", dataType: ""}]
+        };
+        return;
+      } else if (selStart <= query.toLowerCase().indexOf("from") || query.substring(0, selStart).match(/select\s+[a-zA-Z0-9_]+\s/gi)) {
+        vm.autocompleteResults = {
+          sobjectName: "",
+          title: "",
+          results: [{value: "FROM", title: "FROM", suffix: " ", rank: 1, autocompleteType: "keyword", dataType: ""}]
+        };
+        return;
+      } else {
+        vm.autocompleteResults = {
+          sobjectName: "",
+          title: "",
+          results: [{value: "Id", title: "Id", suffix: " ", rank: 1, autocompleteType: "fieldName", dataType: ""}]
+        };
+        return;
+      }
+    }
+    let ctx = {vm, ctrlSpace, query, selStart, sobjectName, isAfterFrom, fromIdx};
+    if (isAfterFrom || !this.parseSubQuery(ctx)) {
+      if (ctx.isAfterFrom && query.substring(ctx.fromIdx, selStart).trim() == "") {
+        vm.autocompleteResults = {
+          sobjectName: "",
+          title: "",
+          results: [{value: "WHERE", title: "WHERE", suffix: " ", rank: 1, autocompleteType: "keyword", dataType: ""},
+            {value: "GROUP", title: "GROUP BY", suffix: " BY", rank: 1, autocompleteType: "keyword", dataType: ""},
+            {value: "ORDER", title: "ORDER BY", suffix: " BY", rank: 1, autocompleteType: "keyword", dataType: ""},
+            {value: "LIMIT", title: "LIMIT", suffix: "", rank: 1, autocompleteType: "keyword", dataType: ""},
+            {value: "HAVING", title: "HAVING", suffix: "", rank: 1, autocompleteType: "keyword", dataType: ""}]
+        };
+        return;
+      }
+      this.autocompleteField(vm, ctrlSpace, ctx.sobjectName, ctx.isAfterFrom);
+    }
+  }
+  parseSubQuery(ctx) {
+    // If we are in a subquery, try to detect that.
+    let subQueryRegExp = /\((\s*select.*?)(\sfrom\s+)([a-z0-9_]*)(\s*.*)\)/gi;
+    let subQuery = ctx.query;
+    let fromKeywordMatch;
+    while ((fromKeywordMatch = subQueryRegExp.exec(subQuery)) !== null) {
+      ctx.fromIdx = fromKeywordMatch.index + fromKeywordMatch[1].length + fromKeywordMatch[2].length + fromKeywordMatch[3].length;
+      if (fromKeywordMatch
+        && fromKeywordMatch.index < ctx.selStart
+        && fromKeywordMatch.index + fromKeywordMatch[0].length > ctx.selStart) {
+        ctx.parentSObjectName = ctx.sobjectName;
+        ctx.fromObject = fromKeywordMatch[3];
+        ctx.isAfterFrom = false;
+        if (ctx.fromObject === undefined){
+          ctx.fromObject = "";
+        }
+
+        if (fromKeywordMatch.index + fromKeywordMatch[1].length + 1 >= ctx.selStart){
+          //in select : grab relation link for ctx
+          this.autocompleteRelation(ctx, false);
+          subQueryRegExp = /\((\s*select.*\sfrom\s+)([a-z0-9_]*)(\s*.*)\)/gmi;
+          subQuery = ctx.query.substring(0, fromKeywordMatch.index) + "(" + fromKeywordMatch[1];
+          if (!ctx.sobjectName){
+            ctx.sobjectName = ctx.parentSObjectName;
+          }
+        } else if (fromKeywordMatch.index + fromKeywordMatch[1].length + fromKeywordMatch[2].length > ctx.selStart){
+          return true;
+        } else if (fromKeywordMatch.index + fromKeywordMatch[1].length + fromKeywordMatch[2].length + fromKeywordMatch[3].length >= ctx.selStart){
+          this.autocompleteRelation(ctx, true);
+          return true;
+        } else { // after from
+          this.autocompleteRelation(ctx, false);
+          if (!ctx.sobjectName){
+            ctx.sobjectName = ctx.parentSObjectName;
+            this.autocompleteRelation(ctx, true);
+            return true;
+          }
+          ctx.isAfterFrom = true;
+          return false;
+        }
+      }
+    }
+    return false;
+  }
+  nextWord(sentence, ctx) {
+    let regex = /^\s*([a-z0-9_.]+|'[^']+'|,|\(|\)|[<>!]=?|=)/i;
+    if (!sentence) {
+      ctx.value = "";
+      ctx.pos++;
+      return;
+    }
+    let match = regex.exec(sentence.substring(ctx.pos));
+    if (match) {
+      ctx.value = match[1];
+      ctx.pos += match.index + match[0].length;
+      return;
+    }
+    ctx.value = "";
+    ctx.pos++;
+    return;
+  }
+
+  extractColumnFromQuery(query, ctx) {
+    if (!ctx) {
+      ctx = {value: "", pos: 0};
+    }
+    this.nextWord(query, ctx);
+    let result = {fields: [], objectName: ""};
+    if (!ctx.value) {
+      return result;
+    }
+    if (ctx.value.toLowerCase() != "select") {
+      return result;
+    }
+    this.nextWord(query, ctx);
+    let expressionIndex = 0;
+    let fieldIndex = 0;
+    //parse field and subquery
+    while (ctx.value && ctx.value.toLowerCase() != "from") {
+      let field = {name: ctx.value, position: fieldIndex};
+      fieldIndex++;
+      if (ctx.value == "(") {
+        let subqry = this.extractColumnFromQuery(query, ctx);
+        subqry.name = subqry.objectName;
+        subqry.position = field.position;
+        field = subqry;
+        //skip end parenthesis
+        this.nextWord(query, ctx);
+      } else { //regular field
+        this.nextWord(query, ctx);
+        if (ctx.value == "(") { //function
+          while (ctx.value && ctx.value != ")") {
+            this.nextWord(query, ctx);
+          }
+          if (ctx.value != ",") { //alias
+            field.name = ctx.value;
+            this.nextWord(query, ctx);
+          } else {
+            field.name = "expr" + expressionIndex;
+            expressionIndex++;
+          }
+        }
+      }
+      if (ctx.value == ",") {
+        this.nextWord(query, ctx);
+      }
+      result.fields.push(field);
+    }
+    if (ctx.value.toLowerCase() == "from") {
+      this.nextWord(query, ctx);
+      result.objectName = ctx.value;
+    }
+    this.nextWord(query, ctx);
+    let deep = 0;
+    while (ctx.value) {
+      if (ctx.value == "(") {
+        deep++;
+      }
+      if (ctx.value == ")") {
+        if (deep == 0) {
+          return result;
+        }
+        deep--;
+      }
+      this.nextWord(query, ctx);
+    }
+    return result;
+  }
+
   removeTypo(query) {
     // Remove double commas
     query = query.replace(/,\s*,/g, ",");
@@ -1392,15 +2202,28 @@ class App extends React.Component {
     this.onTabContextMenu = this.onTabContextMenu.bind(this);
     this.onOverlayContextMenu = this.onOverlayContextMenu.bind(this);
     this.onCloseContextMenu = this.onCloseContextMenu.bind(this);
+    this.onOpenAIQuery = this.onOpenAIQuery.bind(this);
+    this.onCloseAIQuery = this.onCloseAIQuery.bind(this);
+    this.onAIPromptChange = this.onAIPromptChange.bind(this);
+    this.onRunAIQuery = this.onRunAIQuery.bind(this);
+    this.onInsertAIQuery = this.onInsertAIQuery.bind(this);
+    this.onPickAICandidate = this.onPickAICandidate.bind(this);
 
-    // Tab editing state
+    // Tab editing state + AI modal state
     this.state = {
       ...this.state,
       editingTabIndex: -1,
       editingTabName: "",
       draggedTabIndex: -1,
       dropTargetIndex: -1,
-      contextMenu: null
+      contextMenu: null,
+      aiOpen: false,
+      aiPrompt: "",
+      aiBusy: false,
+      aiStatus: "",
+      aiError: "",
+      aiResult: null,
+      aiCandidates: null
     };
   }
   onQueryAllChange(e) {
@@ -1710,36 +2533,82 @@ class App extends React.Component {
     this.setState({contextMenu: null});
   }
 
+  onOpenAIQuery() {
+    this.setState({aiOpen: true, aiError: "", aiStatus: "", aiResult: null, aiCandidates: null});
+  }
+  onCloseAIQuery() {
+    this.setState({aiOpen: false, aiBusy: false, aiStatus: "", aiError: "", aiResult: null, aiCandidates: null});
+  }
+  onAIPromptChange(e) {
+    this.setState({aiPrompt: e.target.value});
+  }
+  async onRunAIQuery() {
+    const providerId = localStorage.getItem("aiProvider") || "claude";
+    const apiKey = localStorage.getItem("aiApiKey_" + providerId) || "";
+    const model = localStorage.getItem("aiModel_" + providerId) || "";
+    if (!apiKey) {
+      this.setState({aiError: "No API key set for " + (AI_PROVIDERS[providerId]?.name || providerId) + ". Open Options to add one.", aiBusy: false});
+      return;
+    }
+    const {model: dataModel} = this.props;
+    this.setState({aiBusy: true, aiError: "", aiResult: null, aiCandidates: null, aiStatus: "Starting…"});
+    try {
+      const result = await generateAISOQL({
+        prompt: this.state.aiPrompt,
+        providerId,
+        apiKey,
+        model,
+        useToolingApi: dataModel.queryTooling,
+        onProgress: status => this.setState({aiStatus: status})
+      });
+      if (result.needsChoice) {
+        this.setState({aiBusy: false, aiStatus: "Multiple possible SObjects — pick one:", aiCandidates: result.candidates});
+      } else {
+        this.setState({aiBusy: false, aiStatus: "Generated for " + result.sobjectName, aiResult: result});
+      }
+    } catch (err) {
+      this.setState({aiBusy: false, aiStatus: "", aiError: String(err.message || err)});
+    }
+  }
+  async onPickAICandidate(sobjectName) {
+    const providerId = localStorage.getItem("aiProvider") || "claude";
+    const apiKey = localStorage.getItem("aiApiKey_" + providerId) || "";
+    const model = localStorage.getItem("aiModel_" + providerId) || "";
+    const {model: dataModel} = this.props;
+    this.setState({aiBusy: true, aiCandidates: null, aiError: "", aiStatus: "Writing SOQL for " + sobjectName + "…"});
+    try {
+      const result = await writeAISOQLForObject({
+        prompt: this.state.aiPrompt,
+        sobjectName,
+        providerId,
+        apiKey,
+        model,
+        useToolingApi: dataModel.queryTooling,
+        onProgress: status => this.setState({aiStatus: status})
+      });
+      this.setState({aiBusy: false, aiStatus: "Generated for " + result.sobjectName, aiResult: result});
+    } catch (err) {
+      this.setState({aiBusy: false, aiStatus: "", aiError: String(err.message || err)});
+    }
+  }
+  onInsertAIQuery() {
+    const {model} = this.props;
+    if (!this.state.aiResult || !model.editor) return;
+    model.editor.focus();
+    model.editor.select();
+    model.applyEdit(this.state.aiResult.soql, 0, model.editor.value.length, "end");
+    model.queryAutocompleteHandler();
+    this.setState({aiOpen: false, aiBusy: false, aiStatus: "", aiError: "", aiResult: null});
+    model.didUpdate();
+  }
+
   componentDidMount() {
     let {model} = this.props;
-    let queryInput = this.refs.query;
-    model.setQueryInput(queryInput);
     model.soqlPrompt = this.refs.prompt;
-    //Set the cursor focus on query text area
-    if (localStorage.getItem("disableQueryInputAutoFocus") !== "true"){
-      queryInput.focus();
-    }
 
-    function queryAutocompleteEvent() {
-      model.queryAutocompleteHandler();
-      model.didUpdate();
-    }
-    queryInput.addEventListener("input", queryAutocompleteEvent);
-    queryInput.addEventListener("select", queryAutocompleteEvent);
+    // The Editor component owns the SOQL textarea and registers it via model.setEditor (which also sets model.queryInput).
+    // Editor handles input/select/keyup/mouseup/keydown autocomplete events and its own ResizeObserver.
 
-    // There is no event for when caret is moved without any selection or value change, so use keyup and mouseup for that.
-    queryInput.addEventListener("keyup", queryAutocompleteEvent);
-    queryInput.addEventListener("mouseup", queryAutocompleteEvent);
-
-    // We do not want to perform Salesforce API calls for autocomplete on every keystroke, so we only perform these when the user pressed Ctrl+Space
-    // Chrome on Linux does not fire keypress when the Ctrl key is down, so we listen for keydown. Might be https://code.google.com/p/chromium/issues/detail?id=13891#c50
-    queryInput.addEventListener("keydown", e => {
-      if (e.ctrlKey && e.key == " ") {
-        e.preventDefault();
-        model.queryAutocompleteHandler({ctrlSpace: true});
-        model.didUpdate();
-      }
-    });
     addEventListener("message", e => {
       if (e.data.command === "open-export-autocomplete") {
         model.queryAutocompleteHandler({ctrlSpace: true});
@@ -1761,22 +2630,9 @@ class App extends React.Component {
     this.scrollTable = initScrollTable(this.refs.scroller);
     model.resultTableCallback = this.scrollTable.dataChange;
 
-    let recalculateHeight = this.recalculateSize.bind(this);
-    if (!window.webkitURL) {
-      // Firefox
-      // Firefox does not fire a resize event. The next best thing is to listen to when the browser changes the style.height attribute.
-      new MutationObserver(recalculateHeight).observe(queryInput, {attributes: true});
-    } else {
-      // Chrome
-      // Chrome does not fire a resize event and does not allow us to get notified when the browser changes the style.height attribute.
-      // Instead we listen to a few events which are often fired at the same time.
-      // This is not required in Firefox, and Mozilla reviewers don't like it for performance reasons, so we only do this in Chrome via browser detection.
-      queryInput.addEventListener("mousemove", recalculateHeight);
-      addEventListener("mouseup", recalculateHeight);
-    }
     function resize() {
       model.winInnerHeight = innerHeight;
-      model.didUpdate(); // Will call recalculateSize
+      model.didUpdate();
     }
     addEventListener("resize", resize);
     resize();
@@ -1795,6 +2651,25 @@ class App extends React.Component {
   render() {
     let {model} = this.props;
     const perf = model.perfStatus();
+    const soqlKeywords = new Map([
+      ["select", "blue"], ["from", "blue"], ["where", "blue"], ["group", "blue"], ["by", "blue"],
+      ["excludes", "blue"], ["includes", "blue"], ["order", "blue"], ["limit", "blue"],
+      ["and", "blue"], ["or", "blue"], ["not", "blue"], ["like", "blue"], ["in", "blue"],
+      ["offset", "blue"], ["typeof", "blue"], ["when", "blue"], ["then", "blue"], ["else", "blue"],
+      ["end", "blue"], ["using", "blue"], ["scope", "blue"], ["with", "blue"], ["data", "blue"],
+      ["category", "blue"], ["rollup", "blue"], ["cube", "blue"], ["having", "blue"], ["asc", "blue"], ["desc", "blue"], ["nulls", "blue"], ["first", "blue"], ["last", "blue"]
+    ]);
+    const soslKeywords = new Map([
+      ["find", "blue"], ["in", "blue"], ["all", "blue"], ["fields", "blue"], ["name", "blue"],
+      ["email", "blue"], ["phone", "blue"], ["sidebar", "blue"], ["returning", "blue"],
+      ["where", "blue"], ["order", "blue"], ["by", "blue"], ["limit", "blue"], ["offset", "blue"],
+      ["with", "blue"], ["division", "blue"], ["data", "blue"], ["category", "blue"],
+      ["at", "blue"], ["above", "blue"], ["below", "blue"], ["abov_or_below", "blue"],
+      ["and", "blue"], ["or", "blue"], ["not", "blue"], ["like", "blue"],
+      ["highlight", "blue"], ["snippet", "blue"], ["network", "blue"], ["metadata", "blue"], ["having", "blue"]
+    ]);
+    const queryText = model.editor ? model.editor.value : (model.queryInput ? model.queryInput.value : "");
+    const editorKeywordColor = queryText.trimStart().toLowerCase().startsWith("find") ? soslKeywords : soqlKeywords;
 
     // Define utility items for this page (injected as "slots")
     const utilityItems = [
@@ -1979,18 +2854,26 @@ class App extends React.Component {
               title: "Add new query tab"
             }, "+")
             ),
-            h("textarea", {
-              id: "query",
-              ref: "query",
-              style: {maxHeight: (model.winInnerHeight - 200) + "px"},
-              onChange: this.onQueryInput
+            h(Editor, {
+              model,
+              keywordColor: editorKeywordColor,
+              keywordCaseSensitive: false
             }),
+            h("div", {ref: el => { model.autocompleteResultBox = el; }, className: "autocomplete-results autocomplete-results-over", hidden: !model.displaySuggestion || !model.autocompleteResults.results || model.autocompleteResults.results.length === 0, style: {top: model.suggestionTop + "px", left: model.suggestionLeft + "px"}},
+              (model.autocompleteResults.results || []).map((r, ri) => h("div", {tabIndex: 0, title: r.title, className: "autocomplete-result " + (r.autocompleteType || "") + " " + (r.dataType || "") + (ri == model.activeSuggestion ? " active" : ""), key: r.value + "_" + ri, onMouseDown: e => { e.preventDefault(); model.autocompleteClick(r, ri); model.didUpdate(); }},
+                h("div", {className: "autocomplete-icon"}),
+                r.value
+              ))
+            ),
             h("div", {className: "autocomplete-box" + (model.expandAutocomplete ? " expanded" : "")},
               h("div", {className: "autocomplete-header"},
                 h("span", {className: "slds-m-left_xx-small"}, model.autocompleteResults.title),
                 h("ul", {className: "slds-button-group-row flex-right"},
                   h("li", {className: "slds-button-group-item"},
                     h("button", {tabIndex: 1, disabled: model.isWorking, onClick: this.onExport, title: "Ctrl+Enter / F5", className: "slds-button slds-button_brand"}, "Run Export")
+                  ),
+                  h("li", {className: "slds-button-group-item"},
+                    h("button", {onClick: this.onOpenAIQuery, title: "Describe a query in plain English; AI picks the SObject and writes SOQL.", className: "slds-button slds-button_neutral"}, "AI Query")
                   ),
                   h("li", {className: "slds-button-group-item"},
                     isOptionEnabled("export-query", this.state.hideButtonsOption) ? h("button", {tabIndex: 2, onClick: this.onCopyQuery, title: "Copy query url", className: "slds-button slds-button_neutral copy-id"}, "Export Query") : null
@@ -2010,17 +2893,51 @@ class App extends React.Component {
                     ))
                 ),
               ),
-              h("div", {className: "autocomplete-results slds-m-top_small"},
-                model.autocompleteResults.results.map(r => (
-                  h("span", {className: "slds-pill slds-pill_link slds-m-vertical_xxx-small", key: r.value},
-                    h("span", {className: "slds-pill__icon_container " + r.autocompleteType + " " + r.dataType},
-                      h("span", {className: "sfir-autocomplete-icon"})
-                    ),
-                    h("a", {tabIndex: 0, title: r.title, onClick: e => { e.preventDefault(); model.autocompleteClick(r); model.didUpdate(); }, href: "#", className: "slds-pill__action slds-p-right_x-small"},
-                      h("span", {className: "slds-pill__label"}, r.value)
-                    )
-                  )))
-              ),
+            ),
+            !this.state.aiOpen ? null : h("div", {className: "ai-modal-backdrop", onClick: this.onCloseAIQuery},
+              h("div", {className: "ai-modal", onClick: e => e.stopPropagation()},
+                h("div", {className: "ai-modal-header"},
+                  h("h2", {}, "AI Query"),
+                  h("button", {className: "ai-modal-close", onClick: this.onCloseAIQuery, title: "Close"}, "×")
+                ),
+                h("p", {className: "ai-modal-help"}, "Describe the data you want in plain English. The AI will pick the most likely SObject from your org and write a SOQL query."),
+                h("textarea", {
+                  className: "ai-modal-input",
+                  placeholder: "e.g. Find all General Accounting Units where Name is like Bob",
+                  value: this.state.aiPrompt,
+                  onChange: this.onAIPromptChange,
+                  disabled: this.state.aiBusy,
+                  autoFocus: true
+                }),
+                this.state.aiStatus ? h("div", {className: "ai-modal-status"}, this.state.aiStatus) : null,
+                this.state.aiError ? h("div", {className: "ai-modal-error"}, this.state.aiError) : null,
+                this.state.aiCandidates ? h("div", {className: "ai-modal-candidates"},
+                  this.state.aiCandidates.map((c, i) => h("button", {
+                    key: c.sobjectName,
+                    className: "ai-candidate-btn",
+                    onClick: () => this.onPickAICandidate(c.sobjectName),
+                    disabled: this.state.aiBusy
+                  },
+                    h("span", {className: "ai-candidate-index"}, (i + 1) + "."),
+                    h("span", {className: "ai-candidate-name"}, c.sobjectName),
+                    c.label && c.label !== c.sobjectName ? h("span", {className: "ai-candidate-label"}, c.label) : null,
+                    c.reason ? h("span", {className: "ai-candidate-reason"}, c.reason) : null
+                  ))
+                ) : null,
+                this.state.aiResult ? h("div", {className: "ai-modal-result"},
+                  h("div", {className: "ai-modal-result-label"}, "Generated SOQL (target: " + this.state.aiResult.sobjectName + "):"),
+                  h("pre", {className: "ai-modal-result-soql"}, this.state.aiResult.soql)
+                ) : null,
+                h("div", {className: "ai-modal-actions"},
+                  h("a", {href: "options.html?host=" + encodeURIComponent(model.sfHost || ""), target: "_blank", className: "ai-modal-options-link"}, "Configure API keys →"),
+                  h("div", {className: "ai-modal-actions-right"},
+                    h("button", {onClick: this.onCloseAIQuery, className: "slds-button slds-button_neutral", disabled: this.state.aiBusy}, "Cancel"),
+                    this.state.aiResult
+                      ? h("button", {onClick: this.onInsertAIQuery, className: "slds-button slds-button_brand"}, "Insert into editor")
+                      : h("button", {onClick: this.onRunAIQuery, className: "slds-button slds-button_brand", disabled: this.state.aiBusy || !this.state.aiPrompt.trim()}, this.state.aiBusy ? "Generating…" : "Generate SOQL")
+                  )
+                )
+              )
             ),
             !model.showHelp ? null : h("div", {className: "slds-box slds-theme_info slds-m-top_medium"},
               h("h3", {className: "slds-text-heading_small slds-m-bottom_small"}, "Export Help"),

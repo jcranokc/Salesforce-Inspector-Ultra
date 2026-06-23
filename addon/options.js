@@ -396,6 +396,26 @@ class OptionsTabSelector extends React.Component {
         ]
       },
       {
+        id: "ai-query",
+        tabTitle: "AI Query",
+        content: [
+          {option: Option, props: {type: "select", title: "Active AI provider", key: "aiProvider", default: "claude", tooltip: "The provider used when you click \"AI Query\" in Data Export.", options: [
+            {value: "claude", label: "Claude (Anthropic)"},
+            {value: "openai", label: "OpenAI (ChatGPT)"},
+            {value: "gemini", label: "Google Gemini"},
+            {value: "deepseek", label: "DeepSeek"}
+          ]}},
+          {option: Option, props: {type: "text", title: "Claude API key", key: "aiApiKey_claude", placeholder: "sk-ant-…", tooltip: "From https://console.anthropic.com/settings/keys. Stored in localStorage."}},
+          {option: Option, props: {type: "text", title: "Claude model override", key: "aiModel_claude", placeholder: "claude-haiku-4-5-20251001", tooltip: "Leave blank to use the default (Haiku). Try claude-sonnet-4-6 for higher accuracy."}},
+          {option: Option, props: {type: "text", title: "OpenAI API key", key: "aiApiKey_openai", placeholder: "sk-…", tooltip: "From https://platform.openai.com/api-keys. Stored in localStorage."}},
+          {option: Option, props: {type: "text", title: "OpenAI model override", key: "aiModel_openai", placeholder: "gpt-4o-mini"}},
+          {option: Option, props: {type: "text", title: "Gemini API key", key: "aiApiKey_gemini", placeholder: "AIza…", tooltip: "From https://aistudio.google.com/apikey. Stored in localStorage."}},
+          {option: Option, props: {type: "text", title: "Gemini model override", key: "aiModel_gemini", placeholder: "gemini-2.0-flash"}},
+          {option: Option, props: {type: "text", title: "DeepSeek API key", key: "aiApiKey_deepseek", placeholder: "sk-…", tooltip: "From https://platform.deepseek.com/api_keys. Stored in localStorage."}},
+          {option: Option, props: {type: "text", title: "DeepSeek model override", key: "aiModel_deepseek", placeholder: "deepseek-chat"}}
+        ]
+      },
+      {
         id: "show-all",
         tabTitle: "Show All",
         content: [

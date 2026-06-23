@@ -82,10 +82,10 @@ function showApiName(e) {
   }
 }
 
-function init({sfHost, inDevConsole, inLightning, inInspector}) {
+function init({sfHost, inDevConsole, inLightning, inInspector, sfSession}) {
   let addonVersion = chrome.runtime.getManifest().version_name;
 
-  sfConn.getSession(sfHost).then(() => {
+  sfConn.getSession(sfHost, sfSession).then(() => {
     ReactDOM.render(
       h(App, {
         sfHost,
@@ -3024,15 +3024,17 @@ class UserDetails extends React.PureComponent {
         this.sfHost + "_debugLogDebugLevel"
       );
       if (debugLogDebugLevel == null) {
+        debugLogDebugLevel = "SFDC_DevConsole";
         localStorage.setItem(
           this.sfHost + "_debugLogDebugLevel",
-          "SFDC_DevConsole"
+          debugLogDebugLevel
         );
       }
 
       let debugLogTimeMinutes = localStorage.getItem("debugLogTimeMinutes");
       if (debugLogTimeMinutes == null) {
-        localStorage.setItem("debugLogTimeMinutes", 15);
+        debugLogTimeMinutes = 15;
+        localStorage.setItem("debugLogTimeMinutes", debugLogTimeMinutes);
       }
       let debugTimeInMs = this.getDebugTimeInMs(debugLogTimeMinutes);
 

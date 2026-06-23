@@ -1,264 +1,336 @@
 <img src="https://raw.githubusercontent.com/tprouvot/Salesforce-Inspector-reloaded/main/addon/icon128.png" align="right">
 
-# Salesforce Inspector Reloaded
+# Salesforce Inspector Ultra
 
-![GitHub release](https://img.shields.io/github/v/release/tprouvot/Salesforce-Inspector-reloaded?sort=semver)
-[![Chrome Web Store Installs](https://img.shields.io/chrome-web-store/users/hpijlohoihegkfehhibggnkbjhoemldh)](https://chrome.google.com/webstore/detail/salesforce-inspector-relo/hpijlohoihegkfehhibggnkbjhoemldh)
-[![Chrome Web Store Rating](https://img.shields.io/chrome-web-store/rating/hpijlohoihegkfehhibggnkbjhoemldh)](https://chrome.google.com/webstore/detail/salesforce-inspector-relo/hpijlohoihegkfehhibggnkbjhoemldh)
-[![GitHub stars](https://img.shields.io/github/stars/tprouvot/Salesforce-Inspector-reloaded?cacheSeconds=3600)](https://github.com/tprouvot/Salesforce-Inspector-reloaded/stargazers/)
-[![GitHub contributors](https://img.shields.io/github/contributors/tprouvot/Salesforce-Inspector-reloaded.svg)](https://github.com/tprouvot/Salesforce-Inspector-reloaded/graphs/contributors/)
-[![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg?style=flat-square)](http://makeapullrequest.com)
+Apple Safari extension for **macOS**, **iOS**, and **iPadOS** that adds a metadata layout on top of the standard Salesforce UI to make admin, dev, and integration work faster.
 
-Chrome and Firefox extension to add a metadata layout on top of the standard Salesforce UI to improve the productivity and joy of Salesforce configuration, development, and integration work.
+This is a personal fork that combines three lines of work:
 
-We all know and love Salesforce Inspector: As the great Søren Krabbe did not maintain it anymore, I decided to take over so trailblazer community can keep asking for new features !
+- **[Salesforce Inspector](https://github.com/sorenkrabbe/Chrome-Salesforce-inspector)** by Søren Krabbe and Jesper Kristensen — the original extension and design.
+- **[Salesforce Inspector Reloaded](https://github.com/tprouvot/Salesforce-Inspector-reloaded)** by Thomas Prouvot — the continuing maintained line, Manifest V3 migration, REST Explorer, Dependencies Explorer, Field Creator, Event Monitor, Metadata Retrieve, API Statistics, and the broader feature set this fork starts from.
+- **[Salesforce Inspector Advanced](https://github.com/dufoli/Salesforce-Inspector-Advanced)** by Olivier Dufour — the SOQL editor (syntax highlighting + inplace suggestions), the flamechart Apex log viewer + Apex runner, and the flow analysis tooling.
 
-- [New features compared to the original SF Inspector](#new-features-compared-to-original-sf-inspector)
-- [Security and Privacy](#security-and-privacy)
-- [Use Salesforce Inspector with a Connected App](#use-salesforce-inspector-with-a-connected-app)
+On top of those, I've added a bring-your-own-key AI layer:
+
+- **AI SOQL** — natural-language → SOQL in Data Export, with a two-pass flow that picks the most likely SObject from `describeGlobal` and writes the query against that object's real fields.
+- **AI Debug Log chat** — ask questions about an open Apex debug log; the assistant sees the log body and answers inline.
+
+Both work with **Claude, OpenAI, Gemini, or DeepSeek** — you supply your own API key in Options. Nothing is proxied through a third-party server.
+
+---
+
+## Contents
+
+- [Features](#features)
+- [Security, Privacy & AI Usage](#security-privacy--ai-usage)
 - [Installation](#installation)
-  - [Browser Stores](#browser-stores)
-    - [Chrome Web Store](https://chrome.google.com/webstore/detail/salesforce-inspector-relo/hpijlohoihegkfehhibggnkbjhoemldh)
-    - [Firefox Browser Add-ons](https://addons.mozilla.org/en-US/firefox/addon/salesforce-inspector-reloaded/)
-    - [Edge Add-ons](https://microsoftedge.microsoft.com/addons/detail/salesforce-inspector-relo/noclfopoifgfgnflgkakofglfeeambpd)
-  - [Beta Version](#beta-version)
-    - [Chrome Web Store](https://chromewebstore.google.com/detail/salesforce-inspector-relo/lopjgjcglnncikiocpacfdbkmpbfmkcf)
-- [Troubleshooting](#troubleshooting)
-- [Contributions](#contributions)
+  - [Prerequisites](#prerequisites)
+  - [macOS — Build & Install from Source](#macos--build--install-from-source)
+  - [iOS / iPadOS — Build & Install from Source](#ios--ipados--build--install-from-source)
+  - [Enable the Extension in Safari](#enable-the-extension-in-safari)
+- [Use with a Connected App](#use-with-a-connected-app)
 - [Development](#development)
-  - [Chrome](#chrome)
-  - [Firefox](#firefox)
-  - [Unit tests](#unit-tests)
-  - [Linting](#linting)
-- [Release](#release)
-  - [Chrome](#chrome)
-  - [Firefox](#firefox)
 - [Design Principles](#design-principles)
-- [About](#about)
+- [Acknowledgements](#acknowledgements)
+- [Third-Party Libraries](#third-party-libraries)
 - [License](#license)
 
-## Documentation
+## Features
 
-> User guide for using the extension.
+### Pages & Tools
 
-[![view - Documentation](https://img.shields.io/badge/view-Documentation-blue?style=for-the-badge)](https://tprouvot.github.io/Salesforce-Inspector-reloaded/ "Go to extension documentation")
+- **REST Explorer** — call Salesforce REST APIs directly with templates, history, and auto-completion.
+- **Dependencies Explorer** — what depends on this metadata, and what does this metadata depend on.
+- **Field Creator** — create fields for standard objects, custom objects, platform events, and custom metadata types, with bulk import.
+- **Flow Scanner** — analyze Salesforce Flows for best-practice violations and common bugs (DML in loops, DML before callouts, where-used). Originates from the Advanced fork.
+- **Debug Logs Viewer** — view, filter, and grep Salesforce debug logs. Flamechart Apex log rendering from the Advanced fork; AI Chat over the open log is mine.
+- **Event Monitor** — subscribe to and display Platform Events in real time, including Change Events and custom channels.
+- **Metadata Retrieve** — retrieve and deploy metadata with `package.xml` generation.
+- **API Statistics** — track REST and SOAP calls with performance metrics and error tracking.
+- **Options** — favicon color picker per org, export/import configuration, custom shortcuts, default popup tab, hide-buttons, and the AI provider/key settings.
 
-- Salesforce Developers Blog [Improve Your Productivity with Salesforce Inspector Reloaded](https://developer.salesforce.com/blogs/2024/07/improve-your-productivity-with-salesforce-inspector-reloaded)
-- SalesforceBen :
-  - [Salesforce Inspector Reloaded](https://www.salesforceben.com/salesforce-inspector-reloaded/)
-  - [Video](https://youtu.be/dvYp5mKxxzM?si=hBCIaGOyqAJlerea)
-  - [Explore REST API With Salesforce Inspector Reloaded](https://www.salesforceben.com/explore-rest-api-with-salesforce-inspector-reloaded/)
-  - [Inspector Reloaded Update: Salesforce Event Monitor, Field Creator, and Export Config](https://www.salesforceben.com/inspector-reloaded-update-salesforce-event-monitor-field-creator-and-export-config/)
-- ApexHours [article](https://www.apexhours.com/salesforce-inspector-reloaded/)
-- SalesforceWay [podcast](https://salesforceway.com/podcast/salesforce-inspector-reloaded/)
+### Enhanced Surfaces
 
-## New features compared to original SF Inspector
-
-### New Pages & Features
-
-- **[REST Explorer](https://tprouvot.github.io/Salesforce-Inspector-reloaded/rest-explorer/)**: Interact with Salesforce REST APIs directly from the extension with request templates, query history, and auto-completion
-- **[Dependencies Explorer](https://tprouvot.github.io/Salesforce-Inspector-reloaded/dependencies-explorer/)**: Analyze Salesforce metadata dependencies to understand what depends on your metadata and what your metadata depends on
-- **[Field Creator](https://tprouvot.github.io/Salesforce-Inspector-reloaded/field-creator/)**: Create fields for standard objects, custom objects, platform events, and custom metadata types with bulk import support
-- **[Flow Scanner](https://tprouvot.github.io/Salesforce-Inspector-reloaded/flow-scanner/)**: Analyze Salesforce Flows for best practices, errors, and potential issues with comprehensive rule checking
-- **[Debug Logs Viewer](https://tprouvot.github.io/Salesforce-Inspector-reloaded/logs-viewer/)**: View, filter, analyze, and manage Salesforce debug logs with Agentforce-powered analysis and grep-like filtering
-- **[Event Monitor](https://tprouvot.github.io/Salesforce-Inspector-reloaded/event-monitor/)**: Subscribe to and display Salesforce Platform Events in real-time, including Change Events and custom channels
-- **[Metadata Retrieve](https://tprouvot.github.io/Salesforce-Inspector-reloaded/download-metadata/)**: Retrieve and deploy metadata from Salesforce with package.xml generation and deployment options
-- **[API Statistics](https://tprouvot.github.io/Salesforce-Inspector-reloaded/api-statistics/)**: Track and monitor all REST and SOAP API calls with performance metrics and error tracking
-- **[Options](https://tprouvot.github.io/Salesforce-Inspector-reloaded/how-to/)**: Configure extension settings including favicon color picker, export/import configuration, custom shortcuts, default popup tab, and hide buttons options
-
-### Enhanced Features
-
-- **Show All Data** (Inspect page):
-  - Agentforce Helper for formula fields to analyze and generate improvements
-  - Analyze field usage by showing percentage of records that have a value for each field
-  - Save fields selection to persist across sessions
-  - Keyboard shortcut to save edited record values
-  - Back to record button for easy navigation
+- **Show All Data**:
+  - Field usage analysis — % of records that have a value for each field.
+  - Save field selection across sessions, keyboard shortcut to save edits, back-to-record navigation.
 
 - **Popup**:
-  - New **Org tab** to display org and instance information
-  - New **Shortcuts tab** to accelerate setup navigation with search functionality
-  - **Reset Password** button in User tab
-  - **Unfreeze User** button in User tab
-  - **Copy Id** icon in User tab
+  - Org tab with org and instance information.
+  - Shortcuts tab with searchable setup navigation.
+  - Reset Password, Unfreeze User, Copy Id in the User tab.
 
-- **Data Export** - [Documentation](https://tprouvot.github.io/Salesforce-Inspector-reloaded/data-export/):
-  - Multiple query tabs support with drag & drop reordering and editable tab names
-  - Agentforce SOQL generation from natural language descriptions
-  - Auto-populate SOQL editor from Salesforce List View context
-  - Query performance metrics with batch statistics
-  - Filter result by column for easier data analysis
+- **Data Export** ([docs](https://tprouvot.github.io/Salesforce-Inspector-reloaded/data-export/)):
+  - SOQL editor with syntax highlighting and inplace suggestions (Advanced).
+  - **AI SOQL generation** from natural-language prompts using your configured provider (mine).
+  - Multiple query tabs with drag & drop reordering and editable names.
+  - Auto-populate from Salesforce List View context.
+  - Query performance metrics with batch statistics.
+  - Filter results by column.
 
-- **Data Import** - [Documentation](https://tprouvot.github.io/Salesforce-Inspector-reloaded/data-import/):
-  - Configure SOAP headers for assignment rules, duplicate rules, and owner change options
-  - Automatically detect SObject based on Id field
-  - Grey out columns that were not imported
-  - Guess file format on paste (CSV, JSON, Excel)
-  - Undelete records support
+- **Data Import** ([docs](https://tprouvot.github.io/Salesforce-Inspector-reloaded/data-import/)):
+  - SOAP headers for assignment rules, duplicate rules, and owner change.
+  - Auto-detect SObject from Id.
+  - Grey out columns that weren't imported.
+  - Guess file format on paste (CSV, JSON, Excel).
+  - Undelete support.
 
 - **Org Limits**:
-  - Refresh button to update limits in real-time
-  - Persist filter in URL for easy bookmarking
-  - Restyled Org Limits UI with improved readability
-  - Fix gauge display and text when limits are exceeded
+  - Real-time refresh, URL-persisted filters, restyled UI, correct display when limits are exceeded.
 
-### Other Improvements
+### Other
 
-- Favicon and banner customization for each org
-- Allow users to update API Version [feature 58](https://github.com/tprouvot/Salesforce-Inspector-reloaded/issues/58)
-- Add new "Shortcuts" tab to accelerate setup navigation [feature 42](https://github.com/tprouvot/Salesforce-Inspector-reloaded/issues/42)
-- Add shortcuts links to (list of record types, current SObject RecordType and objet details, show all data from user tab) from popup [feature 34](https://github.com/tprouvot/Salesforce-Inspector-reloaded/issues/34)
-- Control access to Salesforce Inspector reloaded with profiles / permissions (Implement OAuth2 flow to generate access token for connected App) [how to](https://github.com/tprouvot/Salesforce-Inspector-reloaded/wiki/How-to#use-sf-inspector-with-a-connected-app)
-- Update manifest version from [v2](https://developer.chrome.com/docs/extensions/mv3/mv2-sunset/) to v3 (extensions using manifest v2 will be removed from the store)
+- Per-org favicon and banner customization.
+- Configurable API Version.
+- OAuth2 connected-app flow for orgs with API Access Control enabled.
+- Manifest V3 compatible (used as the basis for Safari Web Extension conversion).
 
-## Security and Privacy
+## Security, Privacy & AI Usage
 
-The Salesforce Inspector Reloaded browser extension/plugin communicates directly between the user's web browser and the Salesforce servers. No data is sent to other parties.
+This extension talks **directly** between Safari and Salesforce. There is no intermediary server.
 
-We are saving some info in the browser localStorage to avoid redundant queries and save user extension's preferences. None of the saved elements are related to Salesforce SObject data (Account, Contact etc.)
+- Some preferences and metadata-cache entries are saved in browser storage to avoid redundant queries. None of it is Salesforce SObject data (Account, Contact, etc.).
+- All Salesforce API calls re-use the access token already in the browser's cookie jar (on macOS) or one minted via the connected-app OAuth flow (required on iOS/iPadOS and for orgs with API Access Control enabled). Cookie read permission for Salesforce domains is required for this.
+- The extension does **not** collect analytics, telemetry, or usage data of any kind.
 
-You can find the list of all the localStorage saved [here](https://github.com/search?q=repo:tprouvot/Salesforce-Inspector-reloaded+"localStorage"+path:addon&type=code) and inspect what is stored by following [this tutorial](https://developer.chrome.com/docs/devtools/storage/localstorage)
+### AI Feature Privacy
 
-The extension communicates via the official Salesforce webservice APIs on behalf of the currently logged in user. This means the extension will be capable of accessing nothing but the data and features the user has been granted access to in Salesforce.
+The AI features (AI SOQL and AI Debug Log Chat) are **opt-in and inert by default**. They only activate when you:
 
-All Salesforce API calls from the Inspector re-uses the access token/session used by the browser to access Salesforce (or the generated on if API Access Control is enabled). To acquire this access token the Salesforce Inspector requires permission to read browser cookie information for Salesforce domains.
+1. Explicitly configure an API key for one of the supported providers (Anthropic Claude, OpenAI, Google Gemini, or DeepSeek) in the extension Options.
+2. Manually trigger a request (e.g., clicking "Generate SOQL" or sending a chat message).
 
-To validate the accuracy of this description, inspect the source code, monitor the network traffic in your browser or take my word.
+**What is sent to the AI provider:**
 
-## Use Salesforce Inspector with a Connected App
+- Your natural-language question or prompt.
+- Contextual Salesforce metadata needed to answer the request — this may include SObject and field names (schema information) when generating SOQL, or the content of an open debug log when using AI Chat.
+- No other Salesforce record data (Account, Contact, Opportunity, etc.) is ever sent.
 
-Follow steps described in [how-to documentation](https://tprouvot.github.io/Salesforce-Inspector-reloaded/how-to/#use-sf-inspector-with-a-connected-app). Note: you must complete these steps to use the extension in orgs where "API Access Control" is enabled.
+**What is NOT sent:**
+
+- Your Salesforce session token, credentials, or cookies.
+- Browsing history, extension configuration, or usage analytics.
+- Data to any server other than the provider's official API endpoint.
+
+Your API key is stored locally in browser storage and is transmitted only to the provider you selected. There is no proxy, relay, or third-party service involved.
+
+> **Note:** By using the AI features, you acknowledge that the prompt content described above is sent to a third-party AI provider subject to that provider's terms of service and data handling policies. Review your provider's privacy policy before use, especially if your Salesforce org contains regulated or sensitive data.
+
+For the full privacy policy, see [PRIVACY.md](./PRIVACY.md).
 
 ## Installation
 
-### Browser Stores
+This fork is distributed as a **Safari Web Extension** built with Xcode. It is **not** published to the App Store — you build and install it locally from source.
+
+### Prerequisites
+
+| Requirement | Minimum Version | Notes |
+|---|---|---|
+| **macOS** | 14.0 (Sonoma) or later | Required for building. Ventura may work but is untested. |
+| **Xcode** | 15.0 or later | Install from the [Mac App Store](https://apps.apple.com/app/xcode/id497799835) or [Apple Developer Downloads](https://developer.apple.com/download/). |
+| **Xcode Command Line Tools** | — | Run `xcode-select --install` if not already present. |
+| **Safari** | 17.0 or later | Ships with macOS Sonoma+. |
+| **Apple Developer account** | Free or paid | A free account works for personal/local use. A paid ($99/yr) account is needed to install on physical iOS/iPadOS devices. |
+| **Node.js + npm** | Node 18+ | Only needed if you plan to run linting or tests. |
+
+### macOS — Build & Install from Source
+
+1. **Clone the repository:**
+
+   ```bash
+   git clone https://github.com/tprouvot/Salesforce-Inspector-reloaded.git
+   cd Salesforce-Inspector-reloaded
+   ```
+
+2. **Convert the web extension into an Xcode project:**
+
+   ```bash
+   xcrun safari-web-extension-converter ./addon \
+     --project-location ./SafariExtension \
+     --app-name "SF Inspector Ultra" \
+     --bundle-identifier com.yourname.sfinspector \
+     --macos-only \
+     --no-open
+   ```
+
+   > Replace `com.yourname.sfinspector` with your own reverse-DNS identifier.
+
+3. **Open the generated Xcode project:**
+
+   ```bash
+   open ./SafariExtension/*.xcodeproj
+   ```
+
+4. **Set your signing team in Xcode:**
+   - Select the project in the navigator.
+   - For **each target** (the host app and the extension), go to the **Signing & Capabilities** tab.
+   - Select your **Team** (your Apple ID / Developer account).
+   - Ensure **Automatically manage signing** is checked.
+   - If you see provisioning profile errors, Xcode will typically resolve them automatically once a team is selected.
+
+5. **Build and run** (⌘R or **Product → Run**):
+   - Xcode will build the host app and the embedded extension.
+   - The host app will launch — you can close it. Its only purpose is to register the extension with Safari.
+
+6. **Enable the extension in Safari** (see [Enable the Extension in Safari](#enable-the-extension-in-safari) below).
+
+### iOS / iPadOS — Build & Install from Source
+
+> **Note:** On iOS/iPadOS, the cookie-reuse authentication method may not work due to Safari's stricter cookie isolation. You will likely need to use the [Connected App OAuth flow](#use-with-a-connected-app) instead.
+
+1. **Clone and convert** (same as macOS, but omit `--macos-only`):
+
+   ```bash
+   git clone https://github.com/tprouvot/Salesforce-Inspector-reloaded.git
+   cd Salesforce-Inspector-reloaded
+
+   xcrun safari-web-extension-converter ./addon \
+     --project-location ./SafariExtension \
+     --app-name "SF Inspector Ultra" \
+     --bundle-identifier com.yourname.sfinspector \
+     --no-open
+   ```
+
+   This generates targets for both macOS and iOS/iPadOS.
+
+2. **Open the project in Xcode:**
+
+   ```bash
+   open ./SafariExtension/*.xcodeproj
+   ```
+
+3. **Select your iOS device or simulator** as the run destination in the Xcode toolbar.
+
+4. **Set your signing team** for all targets (see step 4 above). For physical devices, you need a **paid Apple Developer account** ($99/yr).
+
+5. **Build and run** (⌘R):
+   - On a **simulator**, the app installs and runs automatically.
+   - On a **physical device**, you may need to trust the developer certificate: go to **Settings → General → VPN & Device Management** on the device and trust your developer profile.
+
+6. **Enable the extension in Safari** (see below).
+
+### Enable the Extension in Safari
+
+#### macOS
+
+1. If you are running an unsigned/local build, you must enable developer extensions each time you open Safari:
+   - Open Safari → **Settings** (⌘,) → **Advanced** tab → check **Show features for web developers**.
+   - In the menu bar: **Develop → Allow Unsigned Extensions** (you'll need to authenticate). This resets when Safari restarts.
+
+2. Go to Safari → **Settings** → **Extensions** tab.
+3. Check the box next to **SF Inspector Ultra** to enable it.
+4. When prompted, grant the extension access to Salesforce domains (you can choose "Always Allow on Every Website" or selectively allow specific Salesforce domains).
+
+#### iOS / iPadOS
+
+1. Open **Settings** → **Apps** → **Safari** → **Extensions**.
+2. Tap **SF Inspector Ultra** and toggle it **on**.
+3. Set website access permissions — choose **All Websites** or add your specific Salesforce domains.
+
+### Upstream (Chrome/Firefox)
+
+If you'd rather use the upstream Reloaded extension for Chrome or Firefox instead of this Safari fork, those builds live here:
 
 - [Chrome Web Store](https://chrome.google.com/webstore/detail/salesforce-inspector-relo/hpijlohoihegkfehhibggnkbjhoemldh)
 - [Firefox Browser Add-ons](https://addons.mozilla.org/en-US/firefox/addon/salesforce-inspector-reloaded/)
 - [Edge Add-ons](https://microsoftedge.microsoft.com/addons/detail/salesforce-inspector-relo/noclfopoifgfgnflgkakofglfeeambpd)
 
-### Beta Version
+They do not include the Advanced features or the AI layer described above.
 
-Welcome to the beta testing phase! Your input is crucial for refining our extension. Here's why we need you:
+## Use with a Connected App
 
-Why Beta Testing?
-
-- Diverse Testing: Identify issues across various setups.
-- Real-World Scenarios: Discover unforeseen issues in different user contexts.
-
-Report Bugs: If you discover a bug, please fill in an issue [here](https://github.com/tprouvot/Salesforce-Inspector-reloaded/issues/new?assignees=tprouvot&labels=bug,beta&projects=&template=bug_report.md&title=[BETA]). Detailed bug reports help us address issues quickly.
-
-To become a beta tester, [install the beta version](https://chromewebstore.google.com/detail/salesforce-inspector-relo/lopjgjcglnncikiocpacfdbkmpbfmkcf).
-Thank you for shaping our extension's future! Your feedback makes it better.
-
-### Local Installation
-
-1. Download or clone the repo.
-2. Checkout the releaseCandidate branch.
-3. Open `chrome://extensions/`.
-4. Enable `Developer mode`.
-5. Click `Load unpacked`.
-6. Select the **`addon`** subdirectory of this repository.
-
-## Troubleshooting
-
-- If Salesforce Inspector is not available after installation, the most likely issue is that your browser is not up to date. See [instructions for Google Chrome](https://productforums.google.com/forum/#!topic/chrome/YK1-o4KoSjc).
-- When you enable the My Domain feature in Salesforce, Salesforce Inspector may not work until you have restarted your browser (or until you have deleted the "sid" cookie for the old Salesforce domain by other means).
-
-## Contributions
-
-Contributions are welcome!
-
-**Before starting developments**, create a feature request and explain the goal of it and the uses cases that it addresses. Let's discuss the implementation first, then you can start the development.
-
-You can check for the [open issues](https://github.com/tprouvot/Salesforce-Inspector-reloaded/issues) and [check if any help is wanted](https://github.com/tprouvot/Salesforce-Inspector-reloaded/issues?q=state%3Aopen%20label%3A%22help%20wanted%22)
-
-**Project Structure**
-
-- `addon/`: Contains the extension source code.
-- `addon/inspector.js`: Handles Salesforce connection and API calls.
-- `addon/utils.js`: Common utility functions.
-- `addon/components/`: React components.
-
-**Component Development**
-
-- **SLDS Usage**: When creating new components, use Salesforce Design System (SLDS) classes and structure.
-  - Styles are defined in `addon/styles/slds/slds.css`.
-- **Location**: Save new components under the `addon/components/` folder to promote reusability (e.g., see existing components like `PageHeader.js`, `ConfirmModal.js`).
-
-**Code Reuse**
-
-- **Check Existing**: Before creating new functions, search the codebase (especially `addon/utils.js`) to see if existing logic can be reused to avoid duplication.
-
-**General Guidelines**
-
-- When modifying the UI, check both Chrome and Firefox compatibility if possible.
-- Use `browser` namespace for WebExtension APIs (polyfill provided or checked).
-
-### Submitting a Pull Request
-
-To submit a PR, please create a branch from `releaseCandidate` which is the work in progress next version.
-This branch will be merged into beta and then master when the new version is published on web store.
-
-1. **Update CHANGES.md**: Describe the improvement / bugfix you realized (latest contributions on top of the file).
-2. **Update Documentation**: In order to make sure everyone who reads documentation is aware of your improvement, update the 'how-to' page to document / expose this new functionality.
-3. **Linting**: To assure indentation, formatting and best practices coherence, please install ESLint extension.
+For orgs with **API Access Control** enabled, or **on iOS/iPadOS** where cookie reuse is restricted, you need an OAuth connected app. Follow the upstream how-to: [Use SF Inspector with a Connected App](https://tprouvot.github.io/Salesforce-Inspector-reloaded/how-to/#use-sf-inspector-with-a-connected-app).
 
 ## Development
 
-1. Install Node.js with npm
-2. `npm install`
+1. Install Node.js + npm.
+2. `npm install`.
 
-### Chrome
+### Safari (macOS)
 
-1. Open `chrome://extensions/`.
-2. Enable `Developer mode`.
-3. Click `Load unpacked`.
-4. Select the `addon` subdirectory of this repository.
+1. Run the converter (see [Installation](#macos--build--install-from-source) above).
+2. Build and run in Xcode (⌘R).
+3. Enable **Allow Unsigned Extensions** in Safari's Develop menu (resets each Safari session).
+4. After making changes to files in `addon/`, rebuild in Xcode. The extension reloads automatically.
 
-### Firefox
+### Safari (iOS/iPadOS)
 
-1. Rename the manifest-firefox.json file to manifest.json (and manifest.json to manifest-chrome.json).
-2. In Firefox, open `about:debugging`.
-3. Select `This Firefox` at the top left.
-4. Click `Load Temporary Add-on…`.
-5. Select the file `addon/manifest.json`.
+1. Run the converter without `--macos-only`.
+2. Select your iOS device or simulator in Xcode.
+3. Build and run (⌘R).
+4. Enable the extension in Settings → Apps → Safari → Extensions.
 
-### Unit tests
+### Chrome (for cross-platform testing)
 
-See [How to run tests](tests/HOW_TO_RUN_TESTS.md).
+1. Open `chrome://extensions/`, enable **Developer mode**.
+2. **Load unpacked** → pick [`addon/`](addon/).
+
+### Firefox (for cross-platform testing)
+
+1. Swap `manifest-firefox.json` ↔ `manifest.json`.
+2. `about:debugging` → **This Firefox** → **Load Temporary Add-on…** → `addon/manifest.json`.
+
+### Tests
+
+See [tests/HOW_TO_RUN_TESTS.md](tests/HOW_TO_RUN_TESTS.md).
 
 ### Linting
 
-1. `npm run eslint`
+`npm run eslint`
+
+### Project structure
+
+- [`addon/`](addon/) — extension source (web extension bundle that gets converted for Safari).
+- [`addon/inspector.js`](addon/inspector.js) — Salesforce connection and API client.
+- [`addon/utils.js`](addon/utils.js) — shared utilities.
+- [`addon/ai-soql.js`](addon/ai-soql.js) — AI providers (Claude / OpenAI / Gemini / DeepSeek) and the SOQL two-pass flow.
+- [`addon/editor.js`](addon/editor.js) — SOQL editor with highlighting + suggestions (Advanced).
+- [`addon/debug-log.js`](addon/debug-log.js) — debug log viewer + flamechart + AI chat.
+- [`addon/components/`](addon/components/) — shared React-ish components (build SLDS-compatible).
+
+When adding features, prefer existing utilities in `addon/utils.js` and SLDS classes from `addon/styles/slds/slds.css` over reinventing them.
+
+### Safari-specific notes
+
+- The `xcrun safari-web-extension-converter` tool generates a native macOS/iOS host app wrapper around the `addon/` directory. You don't modify the generated Xcode project files directly for extension logic — all extension code stays in `addon/`.
+- Safari uses the WebExtensions `browser.*` API namespace. The codebase already supports this (it also supports Firefox).
+- Service worker lifecycle may differ from Chrome. If the background script is evicted, Safari will restart it on the next event.
+- The `Develop → Web Extension Background Content` menu in Safari lets you attach Web Inspector to the extension's service worker for debugging.
 
 ## Design Principles
 
-(we don't live up to all of them. pull requests welcome)
+(Inherited from the upstream. Not always lived up to — improvements welcome.)
 
-- Stay completely inactive until the user explicitly interacts with it. The tool has the potential to break Salesforce functionality when used, since we rely on monkey patching and internal APIs. We must ensure that you cannot break Salesforce just by having the tool installed or enabled. For example, we won't fix the setup search placeholder bug.
-- For manual ad-hoc tasks only. The tool is designed to help administrators and developers interact with Salesforce in the browser. It is after all a browser add-on. Enabling automation is a non-goal.
-- User experience is important. Features should be intuitive and discoverable, but efficiency is more important than discoverability. More advanced features should be hidden, and primary features should be central. Performance is key.
-- Automatically provide as much contextual information as possible, without overwhelming the user. Information that is presented automatically when needed is a lot more useful than information you need to explicitly request. For example, provide autocomplete for every input.
-- Provide easy access to the raw Salesforce API. Enhance the interaction in a way that does not break the core use case, if our enhancements fails. For example, ensure we can display the result of a data export even if we cannot parse the SOQL query.
-- It is fine to implement features that are already available in the core Salesforce UI, if we can make it easier, smarter or faster.
-- Ensure that it works for as many users as possible. (for system administrators, for standard users, with person accounts, with multi currency, with large data volumes, with professional edition, on a slow network etc.)
-- Be conservative about the number and complexity of Salesforce API requests we make, but don't sacrifice the other principles to do so.
-- Focus on system administrators, developers and integrators.
+- Stay inactive until the user interacts. The extension can break Salesforce because it relies on monkey-patching and internal APIs — installing it should never break anything on its own.
+- For manual, ad-hoc tasks. Not an automation surface.
+- Efficiency over discoverability. Advanced things may be hidden; primary things must be central and fast.
+- Surface context automatically when useful (autocomplete everywhere) without overwhelming.
+- Provide raw API access. Enhancements shouldn't bury the underlying call — even if SOQL parsing fails, the result should still render.
+- Implementing features Salesforce already ships is fine if we can make them faster or smarter.
+- Work for as many users as possible — admins, standard users, person accounts, multi-currency, professional edition, slow networks.
+- Conservative about API request count and complexity, but not at the expense of the other principles.
 
-## About
+## Acknowledgements
 
-By Thomas Prouvot and forked from [Søren Krabbe and Jesper Kristensen](https://github.com/sorenkrabbe/Chrome-Salesforce-inspector)
+This extension is a derivative work standing on three sets of shoulders:
+
+- **Søren Krabbe** and **Jesper Kristensen** — created the original [Salesforce Inspector](https://github.com/sorenkrabbe/Chrome-Salesforce-inspector). Every piece of the popup's design language, the Show All Data view, the inspect-inline pattern, and the cookie-reuse auth approach traces back to their work.
+- **Thomas Prouvot** — has maintained and substantially extended the project as [Salesforce Inspector Reloaded](https://github.com/tprouvot/Salesforce-Inspector-reloaded), including the MV3 migration, REST Explorer, Dependencies Explorer, Field Creator, Event Monitor, Metadata Retrieve, API Statistics, the popup overhaul, and the favicon/banner customization. The bulk of the code in this fork is his.
+- **Olivier Dufour** — built [Salesforce Inspector Advanced](https://github.com/dufoli/Salesforce-Inspector-Advanced), which contributed the SOQL editor (syntax highlighting + inplace suggestions), the flamechart Apex log viewer, the Apex runner, and the static flow analysis logic.
+
+The AI SOQL flow and the AI debug-log chat are my additions on top.
+
+If you find this useful, please also consider starring or contributing back to the upstream projects — that's where the foundation comes from.
 
 ## Third-Party Libraries
 
 This extension uses the following third-party libraries:
 
-- [Lightning Flow Scanner Core](https://github.com/Flow-Scanner/lightning-flow-scanner) - A lightweight engine for Flow metadata analysis in Node.js and browser environments (MIT License)
-- [PrismJS](https://prismjs.com/) - Lightweight, extensible syntax highlighter (MIT License)
+- [Lightning Flow Scanner Core](https://github.com/Flow-Scanner/lightning-flow-scanner) — flow metadata analysis engine (MIT).
+- [PrismJS](https://prismjs.com/) — syntax highlighter (MIT).
 
-For full license details, see [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)
+For full license text and file mapping, see [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md).
 
 ## License
 
-[MIT](./LICENSE)
+[MIT](./LICENSE). Original copyright held by the upstream authors; modifications in this fork are likewise MIT.

@@ -5,6 +5,7 @@ import {PageHeader} from "./components/PageHeader.js";
 import ConfirmModal from "./components/ConfirmModal.js";
 import AgentforceModal from "./components/AgentforceModal.js";
 import Toast from "./components/Toast.js";
+import {AI_PROVIDERS} from "./ai-soql.js";
 
 const h = React.createElement;
 
@@ -100,6 +101,13 @@ class Model {
     this.agentforceAnalyzing = false;
     this.agentforceCustomInstructions = ""; // Store custom instructions
     this.agentforceEditMode = false; // Toggle between read-only and edit mode
+
+    // AI Chat (uses the Options-page AI provider settings)
+    this.showChatModal = false;
+    this.chatMessages = []; // [{role: "user"|"assistant", content: string}]
+    this.chatInput = "";
+    this.chatBusy = false;
+    this.chatError = null;
 
     // Preview loading state
     this.previewLoading = false;
@@ -249,6 +257,115 @@ class Model {
    - Trace variable values and state changes
 
 Please structure your response in a clear, organized manner using these sections. Be specific, cite line numbers when relevant, and provide actionable insights.`;
+  }
+
+  // ---------- AI Chat (Options-page provider) ----------
+  getChatConfig() {
+    const providerId = localStorage.getItem("aiProvider") || "claude";
+    const provider = AI_PROVIDERS[providerId];
+    const apiKey = localStorage.getItem("aiApiKey_" + providerId) || "";
+    const model = localStorage.getItem("aiModel_" + providerId) || provider?.defaultModel || "";
+    return {providerId, provider, apiKey, model};
+  }
+
+  buildChatSystemPrompt() {
+    const log = this.previewLog;
+    const fileName = log?.fileName || "(unknown).log";
+    // Prefer the filtered body if a filter is active (matches Agentforce behavior).
+    const fullBody = this.previewFilter ? this.getFilteredLogBody() : (log?.body || "");
+    const MAX = 150000;
+    let body = fullBody;
+    let truncationNote = "";
+    if (fullBody.length > MAX) {
+      // Keep the head (setup, first errors) and the tail (final summary, governor totals).
+      const head = fullBody.slice(0, Math.floor(MAX * 0.6));
+      const tail = fullBody.slice(-Math.floor(MAX * 0.4));
+      body = head + "\n\n…[truncated " + (fullBody.length - MAX).toLocaleString() + " characters]…\n\n" + tail;
+      truncationNote = "\n\nNote: the log was truncated to fit the model context window. The middle section is omitted.";
+    }
+    return `You are a Salesforce Apex/Flow debug-log analyst. The user is inspecting the following debug log and will ask you questions about it. Answer concisely, cite specific log line content or event types (USER_DEBUG, SOQL_EXECUTE_BEGIN, EXCEPTION_THROWN, LIMIT_USAGE_FOR_NS, etc.) when relevant, and explain root causes when asked. If the log does not contain the answer, say so plainly.\n\nLog file: ${fileName}${this.previewFilter ? " (filtered to: " + this.previewFilter + ")" : ""}${truncationNote}\n\n=== BEGIN LOG ===\n${body}\n=== END LOG ===`;
+  }
+
+  openChat() {
+    this.showChatModal = true;
+    this.chatError = null;
+    this.chatInput = "";
+    // Preserve prior messages so the user can re-open the same chat
+    this.didUpdate();
+  }
+
+  closeChat() {
+    this.showChatModal = false;
+    this.chatError = null;
+    // Re-render the preview without freezing on large logs (mirror Agentforce close).
+    if (this.previewLog) {
+      this.isRestoringPreview = true;
+      setTimeout(() => {
+        this.isRestoringPreview = false;
+        this.didUpdate();
+      }, 100);
+    }
+    this.didUpdate();
+  }
+
+  clearChat() {
+    this.chatMessages = [];
+    this.chatError = null;
+    this.didUpdate();
+  }
+
+  updateChatInput(value) {
+    this.chatInput = value;
+    this.didUpdate();
+  }
+
+  async sendChatMessage() {
+    const text = (this.chatInput || "").trim();
+    if (!text || this.chatBusy) return;
+
+    const {provider, apiKey, model} = this.getChatConfig();
+    if (!provider) {
+      this.chatError = "Unknown AI provider. Set one in Options.";
+      this.didUpdate();
+      return;
+    }
+    if (!apiKey) {
+      this.chatError = `No API key set for ${provider.name}. Open Options to add one.`;
+      this.didUpdate();
+      return;
+    }
+
+    this.chatMessages.push({role: "user", content: text});
+    this.chatInput = "";
+    this.chatBusy = true;
+    this.chatError = null;
+    this.didUpdate();
+
+    try {
+      const reply = await provider.chat({
+        messages: this.chatMessages.map(m => ({role: m.role, content: m.content})),
+        model,
+        apiKey,
+        system: this.buildChatSystemPrompt()
+      });
+      const content = (reply || "").trim() || "(empty response)";
+      this.chatMessages.push({role: "assistant", content});
+    } catch (e) {
+      this.chatError = e.message || String(e);
+      // Roll back the user message so they can resend without retyping.
+      const last = this.chatMessages[this.chatMessages.length - 1];
+      if (last && last.role === "user") {
+        this.chatInput = last.content;
+        this.chatMessages.pop();
+      }
+    } finally {
+      this.chatBusy = false;
+      this.didUpdate();
+      setTimeout(() => {
+        const list = document.querySelector(".sfir-chat-history");
+        if (list) list.scrollTop = list.scrollHeight;
+      }, 0);
+    }
   }
 
   async sendAgentforceAnalysis() {
@@ -689,6 +806,11 @@ Please structure your response in a clear, organized manner using these sections
     // Clear cached processed body
     this._cachedProcessedBody = null;
     this._cachedFilteredBody = null;
+    // Reset chat so the next log doesn't inherit prior conversation
+    this.chatMessages = [];
+    this.chatInput = "";
+    this.chatError = null;
+    this.showChatModal = false;
     if (this.previewSearch && this.previewSearch._timer) {
       clearTimeout(this.previewSearch._timer);
     }
@@ -1774,8 +1896,8 @@ function PreviewModal({model, hideButtonsOption}) {
     confirmIconName: "symbols.svg#download",
     onConfirm: () => { model.download(log.id); model.closePreview(); },
     containerClassName: "modalContainer",
-    rootStyle: model.showAgentforceModal ? {display: "none"} : undefined,
-    ignoreEsc: model.showAgentforceModal,
+    rootStyle: (model.showAgentforceModal || model.showChatModal) ? {display: "none"} : undefined,
+    ignoreEsc: model.showAgentforceModal || model.showChatModal,
     // Enable buttons even during loading
     confirmDisabled: false,
     cancelDisabled: false
@@ -1877,6 +1999,20 @@ function PreviewModal({model, hideButtonsOption}) {
       ),
       "Analyze"
       )
+    ),
+    // AI Chat button — uses the Options-page AI provider (Claude / OpenAI / Gemini / DeepSeek)
+    h("div", {className: "slds-col slds-grow-none"},
+      h("button", {
+        className: "slds-button slds-button_neutral",
+        onClick: () => model.openChat(),
+        title: "Ask AI about this log (uses provider from Options)",
+        disabled: isLoading || isFilterProcessing
+      },
+      h("svg", {className: "slds-button__icon slds-button__icon_left", "aria-hidden": "true"},
+        h("use", {xlinkHref: "symbols.svg#chat"})
+      ),
+      "AI Chat"
+      )
     )
   ),
   // Loading state, filter processing state, or log body
@@ -1974,6 +2110,130 @@ function AgentforceModalWrapper({model}) {
   });
 }
 
+function ChatModal({model}) {
+  if (!model.showChatModal) return null;
+
+  const {providerId, provider, apiKey, model: modelName} = model.getChatConfig();
+  const availableProviders = Object.entries(AI_PROVIDERS).map(([id, p]) => ({
+    id,
+    name: p.name,
+    hasKey: !!(localStorage.getItem("aiApiKey_" + id) || "").trim()
+  }));
+  const hasKey = !!apiKey;
+
+  const onProviderChange = (e) => {
+    localStorage.setItem("aiProvider", e.target.value);
+    model.chatError = null;
+    model.didUpdate();
+  };
+
+  const onKeyDown = (e) => {
+    // Cmd/Ctrl+Enter = send (regular Enter inserts newline for multi-line questions)
+    if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+      e.preventDefault();
+      model.sendChatMessage();
+    }
+  };
+
+  const title = h("div", {className: "slds-grid slds-grid_vertical-align-center"},
+    h("span", {className: "slds-icon_container slds-m-right_small"},
+      h("svg", {className: "slds-icon slds-icon_small", "aria-hidden": "true"},
+        h("use", {xlinkHref: "symbols.svg#chat"})
+      )
+    ),
+    h("span", {}, "AI Chat — Debug Log")
+  );
+
+  return h(ConfirmModal, {
+    isOpen: true,
+    title,
+    onCancel: () => model.closeChat(),
+    cancelLabel: "Close",
+    cancelVariant: "neutral",
+    onConfirm: () => model.clearChat(),
+    confirmLabel: "Clear Chat",
+    confirmVariant: "neutral",
+    confirmDisabled: model.chatBusy || model.chatMessages.length === 0,
+    containerClassName: "modalContainer"
+  },
+  // Provider/model selector row
+  h("div", {className: "slds-grid slds-gutters slds-m-bottom_small"},
+    h("div", {className: "slds-col"},
+      h("label", {className: "slds-form-element__label", htmlFor: "sfir-chat-provider"}, "AI provider"),
+      h("div", {className: "slds-select_container"},
+        h("select", {
+          id: "sfir-chat-provider",
+          className: "slds-select",
+          value: providerId,
+          onChange: onProviderChange,
+          disabled: model.chatBusy
+        },
+        ...availableProviders.map(p =>
+          h("option", {key: p.id, value: p.id}, p.name + (p.hasKey ? "" : " (no API key)"))
+        )
+        )
+      )
+    ),
+    h("div", {className: "slds-col"},
+      h("label", {className: "slds-form-element__label"}, "Model"),
+      h("div", {className: "slds-form-element__control"},
+        h("div", {className: "slds-form-element__static slds-truncate", title: modelName}, modelName || "(default)")
+      )
+    )
+  ),
+
+  // Missing key warning
+  !hasKey && h("div", {className: "slds-notify slds-notify_alert slds-alert_warning slds-m-bottom_small", role: "alert"},
+    h("span", {className: "slds-icon_container slds-icon-utility-warning slds-m-right_x-small"},
+      h("svg", {className: "slds-icon slds-icon_x-small", "aria-hidden": "true"},
+        h("use", {xlinkHref: "symbols.svg#warning"})
+      )
+    ),
+    h("h2", {}, h("span", {className: "slds-text-body_small"},
+      `No API key set for ${provider?.name || providerId}. Open Options → AI and add one.`
+    ))
+  ),
+
+  // Chat history
+  h("div", {className: "sfir-chat-history"},
+    model.chatMessages.length === 0
+      ? h("div", {className: "sfir-chat-empty"},
+        "Ask anything about this debug log — e.g. \"What caused the exception?\", \"Which SOQL was slowest?\", \"Summarize governor-limit usage\". The full log is sent as context."
+      )
+      : model.chatMessages.map((m, i) =>
+        h("div", {key: i, className: "sfir-chat-msg " + m.role},
+          h("div", {className: "sfir-chat-bubble"}, m.content)
+        )
+      ),
+    model.chatBusy && h("div", {className: "sfir-chat-msg assistant"},
+      h("div", {className: "sfir-chat-bubble sfir-chat-typing"}, "Thinking…")
+    )
+  ),
+
+  // Error
+  model.chatError && h("div", {className: "slds-notify slds-notify_alert slds-alert_error slds-m-bottom_small", role: "alert"},
+    h("h2", {className: "slds-text-body_small"}, model.chatError)
+  ),
+
+  // Input row
+  h("div", {className: "sfir-chat-input-row"},
+    h("textarea", {
+      className: "slds-textarea sfir-chat-input",
+      placeholder: "Ask a question… (⌘/Ctrl+Enter to send)",
+      value: model.chatInput,
+      onInput: (e) => model.updateChatInput(e.target.value),
+      onKeyDown,
+      disabled: model.chatBusy || !hasKey
+    }),
+    h("button", {
+      className: "slds-button slds-button_brand sfir-chat-send",
+      onClick: () => model.sendChatMessage(),
+      disabled: model.chatBusy || !hasKey || !(model.chatInput || "").trim()
+    }, model.chatBusy ? "Sending…" : "Send")
+  )
+  );
+}
+
 class App extends React.Component {
   constructor(props){
     super(props);
@@ -2026,7 +2286,8 @@ class App extends React.Component {
         message: model.toast.message,
         onClose: () => model.closeToast()
       }) : null,
-      h(AgentforceModalWrapper, {model})
+      h(AgentforceModalWrapper, {model}),
+      h(ChatModal, {model})
     );
   }
 }

@@ -9,7 +9,7 @@ const clientId = "Salesforce Inspector Reloaded";
 
 export let sfConn = {
 
-  async getSession(sfHost) {
+  async getSession(sfHost, prefetchedSession) {
     const url = new URL(window.location.href);
     const searchParams = new URLSearchParams(url.search);
     const authorizationCode = searchParams.get("code");
@@ -25,8 +25,11 @@ export let sfConn = {
       }
     }
 
+    console.log("[SF-DBG getSession] ENTRY. input sfHost:", sfHost, "prefetchedSession:", prefetchedSession ? "YES" : "NO", "location:", window.location.href);
     sfHost = getMyDomain(sfHost);
+    console.log("[SF-DBG getSession] after getMyDomain:", sfHost);
     const oldToken = localStorage.getItem(sfHost + Constants.ACCESS_TOKEN);
+    console.log("[SF-DBG getSession] stored OAuth token exists?", !!oldToken, "key:", sfHost + Constants.ACCESS_TOKEN);
     this.instanceHostname = sfHost;
 
     // Check if this is an OAuth callback with authorization code (PKCE flow)
@@ -57,12 +60,21 @@ export let sfConn = {
         showToastBanner();
       }
     } else if (oldToken) {
+      console.log("[SF-DBG getSession] Using stored OAuth token (first 20):", oldToken.substring(0, 20) + "...");
       this.sessionId = oldToken;
+    } else if (prefetchedSession) {
+      // Safari: session was pre-fetched by the content script and passed via postMessage
+      console.log("[SF-DBG getSession] Using prefetched session from content script. hostname:", prefetchedSession.hostname, "key (first 20):", prefetchedSession.key?.substring(0, 20) + "...");
+      this.instanceHostname = getMyDomain(prefetchedSession.hostname);
+      this.sessionId = prefetchedSession.key;
     } else {
+      console.log("[SF-DBG getSession] No stored token, requesting cookie from background. sfHost:", sfHost);
       let message = await new Promise(resolve =>
         chrome.runtime.sendMessage({message: "getSession", sfHost}, resolve));
+      console.log("[SF-DBG getSession] Background response:", message ? {hostname: message.hostname, keyPrefix: message.key?.substring(0, 20) + "..."} : "null");
       if (message) {
         this.instanceHostname = getMyDomain(message.hostname);
+        console.log("[SF-DBG getSession] instanceHostname (after getMyDomain):", this.instanceHostname);
         this.sessionId = message.key;
       }
     }
@@ -125,6 +137,50 @@ export let sfConn = {
     }
     const sfHost = "https://" + this.instanceHostname;
     const fullUrl = new URL(url, sfHost);
+
+    // Safari: safari-web-extension:// origin is blocked by Salesforce CORS; proxy through background service worker
+    if (typeof location !== "undefined" && location.protocol === "safari-web-extension:") {
+      console.log("[SF-DBG rest] Safari proxy path. sessionId (first 20):", this.sessionId?.substring(0, 20) + "...", "instanceHostname:", this.instanceHostname, "url:", url);
+      const proxyHeaders = {};
+      if (api === "bulk") {
+        proxyHeaders["X-SFDC-Session"] = this.sessionId;
+      } else {
+        proxyHeaders["Authorization"] = "Bearer " + this.sessionId;
+      }
+      for (const [k, v] of Object.entries(headers)) proxyHeaders[k] = v;
+      if (body !== undefined && !proxyHeaders["Content-Type"]) {
+        proxyHeaders["Content-Type"] = "application/json; charset=UTF-8";
+      }
+      proxyHeaders["Sforce-Call-Options"] = `client=${clientId}`;
+      const serialBody = body !== undefined ? (bodyType === "json" ? JSON.stringify(body) : body) : undefined;
+      console.log("[SF-DBG rest] Sending proxyFetch to:", fullUrl.toString(), "method:", method);
+      const r = await new Promise(resolve =>
+        chrome.runtime.sendMessage({message: "proxyFetch", url: fullUrl.toString(), method, headers: proxyHeaders, body: serialBody}, resolve));
+      const status = r?.status ?? 0;
+      const duration = performance.now() - startTime;
+      if (status === 0) {
+        apiStatistics.trackApiCall("rest", url, method, duration, true, "Network error, offline or timeout");
+        const err = new Error("Network error, offline or timeout"); err.name = "SalesforceRestError"; throw err;
+      }
+      let parsed = null;
+      if (r.body) { try { parsed = JSON.parse(r.body); } catch { parsed = r.body; } }
+      if (status >= 200 && status < 400) {
+        apiStatistics.trackApiCall("rest", url, method, duration, false);
+        if (responseType === "blob") {
+          const blob = new Blob([r.body || ""]);
+          if (rawResponse) return {status, response: blob, responseText: r.body};
+          return blob;
+        }
+        if (rawResponse) return {status, response: parsed, responseText: r.body};
+        return responseType === "json" ? parsed : r.body;
+      }
+      const errMsg = Array.isArray(parsed) ? parsed[0]?.message : (parsed?.message || "Error " + status);
+      apiStatistics.trackApiCall("rest", url, method, duration, true, errMsg);
+      const err = new Error(errMsg);
+      err.name = status === 401 ? "Unauthorized" : "SalesforceRestError";
+      throw err;
+    }
+
     xhr.open(method, fullUrl.toString(), true);
 
     if (api == "bulk") {
@@ -288,6 +344,72 @@ export let sfConn = {
 
     // Track API call start time for statistics
     const startTime = performance.now();
+
+    // Safari: proxy SOAP calls through background to bypass CORS
+    if (typeof location !== "undefined" && location.protocol === "safari-web-extension:") {
+      const soapUrl = "https://" + this.instanceHostname + wsdl.servicePortAddress + "?cache=" + Math.random();
+      console.log("[SF-DBG soap] Safari proxy path. method:", method, "url:", soapUrl);
+
+      let sessionHeaderKey = wsdl.apiName == "Metadata" ? "met:SessionHeader" : "SessionHeader";
+      let sessionIdKey = wsdl.apiName == "Metadata" ? "met:sessionId" : "sessionId";
+      let requestMethod = wsdl.apiName == "Metadata" ? `met:${method}` : method;
+      let requestAttributes = [
+        'xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/"',
+        'xmlns:xsd="http://www.w3.org/2001/XMLSchema"',
+        'xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"',
+      ];
+      if (wsdl.apiName == "Metadata") {
+        requestAttributes.push('xmlns:met="http://soap.sforce.com/2006/04/metadata"');
+      }
+
+      let requestBody = XML.stringify({
+        name: "soapenv:Envelope",
+        attributes: ` ${requestAttributes.join(" ")}${wsdl.targetNamespaces}`,
+        value: {
+          "soapenv:Header": Object.assign({}, {[sessionHeaderKey]: {[sessionIdKey]: this.sessionId}}, headers),
+          "soapenv:Body": {[requestMethod]: args}
+        }
+      });
+
+      const proxyHeaders = {
+        "Content-Type": "text/xml",
+        "SOAPAction": '""',
+        "CallOptions": `client:${clientId}`
+      };
+
+      const r = await new Promise(resolve =>
+        chrome.runtime.sendMessage({
+          message: "proxyFetch",
+          url: soapUrl,
+          method: "POST",
+          headers: proxyHeaders,
+          body: requestBody
+        }, resolve));
+
+      const duration = performance.now() - startTime;
+      const status = r?.status ?? 0;
+      console.log("[SF-DBG soap] response status:", status);
+
+      if (status === 200) {
+        apiStatistics.trackApiCall("soap", null, method, duration, false);
+        let doc = new DOMParser().parseFromString(r.body, "text/xml");
+        let responseBody = doc.querySelector(method + "Response");
+        return XML.parse(responseBody).result;
+      } else {
+        let errorMessage;
+        try {
+          let doc = new DOMParser().parseFromString(r.body, "text/xml");
+          errorMessage = doc.querySelector("faultstring")?.textContent || `HTTP error ${status}`;
+        } catch {
+          errorMessage = `HTTP error ${status}`;
+        }
+        console.error("[SF-DBG soap] error:", errorMessage);
+        apiStatistics.trackApiCall("soap", null, method, duration, true, errorMessage);
+        let err = new Error(errorMessage);
+        err.name = "SalesforceSoapError";
+        throw err;
+      }
+    }
 
     let xhr = new XMLHttpRequest();
     xhr.open("POST", "https://" + this.instanceHostname + wsdl.servicePortAddress + "?cache=" + Math.random(), true);

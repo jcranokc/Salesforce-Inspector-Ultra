@@ -126,6 +126,68 @@ mark.sfir-highlight.current {
   overflow: unset;
 }
 
+/* AI Chat modal */
+.sfir-chat-history {
+  max-height: 50vh;
+  min-height: 240px;
+  overflow-y: auto;
+  background: #fafaf9;
+  border: 1px solid #dddbda;
+  border-radius: 0.25rem;
+  padding: 0.75rem;
+  margin-bottom: 0.5rem;
+}
+.sfir-chat-msg {
+  display: flex;
+  margin-bottom: 0.6rem;
+}
+.sfir-chat-msg.user { justify-content: flex-end; }
+.sfir-chat-msg.assistant { justify-content: flex-start; }
+.sfir-chat-bubble {
+  max-width: 80%;
+  padding: 0.5rem 0.75rem;
+  border-radius: 0.5rem;
+  white-space: pre-wrap;
+  word-wrap: break-word;
+  font-size: 0.875rem;
+  line-height: 1.4;
+}
+.sfir-chat-msg.user .sfir-chat-bubble {
+  background: #0070d2;
+  color: #fff;
+  border-bottom-right-radius: 0.125rem;
+}
+.sfir-chat-msg.assistant .sfir-chat-bubble {
+  background: #fff;
+  color: #181818;
+  border: 1px solid #dddbda;
+  border-bottom-left-radius: 0.125rem;
+}
+.sfir-chat-bubble.sfir-chat-typing {
+  font-style: italic;
+  color: #706e6b;
+}
+.sfir-chat-empty {
+  text-align: center;
+  color: #706e6b;
+  padding: 1.5rem 1rem;
+  font-size: 0.875rem;
+  line-height: 1.5;
+}
+.sfir-chat-input-row {
+  display: flex;
+  gap: 0.5rem;
+  align-items: stretch;
+}
+.sfir-chat-input {
+  flex: 1;
+  min-height: 64px;
+  resize: vertical;
+}
+.sfir-chat-send {
+  align-self: flex-end;
+}
+
 /* Logs Table Styles */
 .sfir-logs-table-container {
   max-width: 100%;

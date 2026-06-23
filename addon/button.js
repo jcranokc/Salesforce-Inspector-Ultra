@@ -3,12 +3,18 @@
 // auraLoadingBox: Lightning / Salesforce1
 // studioBody: Exoperience Builder
 // flowContainer: Flow Debugger
+// Forward debug messages from the popup iframe to the main page console
+addEventListener("message", e => { if (e.data?.sfInspectorDebug) console.log("[SF-Inspector-DBG]", JSON.stringify(e.data.diagInfo)); });
 const visualForceDomains = ["visualforce.com", "vf.force.com"];
 if (document.querySelector("body.sfdcBody, body.ApexCSIPage, #auraLoadingBox, #studioBody, #flowContainer") || visualForceDomains.filter(host => location.host.endsWith(host)).length > 0) {
   // We are in a Salesforce org
-  chrome.runtime.sendMessage({message: "getSfHost", url: location.href}, sfHost => {
+  // Use combined handler to get both sfHost AND session in one call (needed for Safari)
+  chrome.runtime.sendMessage({message: "getHostAndSession", url: location.href}, result => {
+    const sfHost = result?.sfHost;
+    const sfSession = result?.session;
+    console.log("[SF-Inspector] getHostAndSession result: sfHost=", sfHost, "session=", sfSession ? "OK (key:" + sfSession.key?.substring(0,10) + "...)" : "null");
     if (sfHost) {
-      initButton(sfHost, false);
+      initButton(sfHost, false, sfSession);
       let script = document.createElement("script");
       script.src = chrome.runtime.getURL("inject.js");
       document.body.appendChild(script);
@@ -16,7 +22,7 @@ if (document.querySelector("body.sfdcBody, body.ApexCSIPage, #auraLoadingBox, #s
   });
 }
 
-function initButton(sfHost, inInspector) {
+function initButton(sfHost, inInspector, sfSession) {
   let rootEl = document.createElement("div");
   rootEl.id = "insext";
   let btn = document.createElement("button");
@@ -230,12 +236,17 @@ function initButton(sfHost, inInspector) {
         }
         setRootCSSProperties(rootEl, btn);
         setFavicon(sfHost);
+        // Pass the pre-fetched session (from getHostAndSession) directly to the popup.
+        // No second background call needed — the session was fetched using the page URL
+        // which is the only cookie lookup that works reliably in Safari.
+        console.log("[SF-Inspector] Passing pre-fetched session to popup:", sfSession ? "OK" : "null");
         popupEl.contentWindow.postMessage({
           insextInitResponse: true,
           sfHost,
           inDevConsole: !!document.querySelector("body.ApexCSIPage"),
           inLightning: !!document.querySelector("#auraLoadingBox"),
           inInspector,
+          sfSession: sfSession,
         }, "*");
       }
 
